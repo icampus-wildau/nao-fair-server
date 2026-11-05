@@ -114,6 +114,8 @@ Sources: `touch.py`, `runtime.py`, `robot/live.py`; robot counterparts in
   beyond an end, an empty repeat, reset, and its announcement do not postpone it.
 - Delivery is plain speech, speech with one accompanying motion (wave left,
   wave right, nod, shake), or animated speech. Sit/stand are standalone actions.
+- After a successful sit action, the robot releases body stiffness once it has
+  reached a seated posture. A failed or interrupted sit does not release it.
 - Next-line yield is on by default, including older bindings without the field.
   While an active-dialog line is speaking, that gesture is dropped, not queued.
   Yield ends with the words, even if an accompanying motion continues. It also

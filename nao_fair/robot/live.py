@@ -44,6 +44,25 @@ def nao_language(code: str) -> str:
     return _TTS_LANGUAGES.get(code, code)
 
 
+async def _connect_with_retry(connect, *, timeout: float, retry_delay: float = 0.4):
+    """Retry a transient NAOqi handshake disconnect within the connection deadline."""
+    deadline = time.monotonic() + timeout
+    for attempt in range(5):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("NAOqi-Verbindung hat zu lange gedauert.")
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(connect), timeout=remaining)
+        except RuntimeError as exc:
+            if str(exc).strip().lower() != "disconnected" or attempt == 4:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("NAOqi-Verbindung hat zu lange gedauert.") from exc
+            logger.warning("NAOqi disconnected during connection; retrying (%d/4)", attempt + 1)
+            await asyncio.sleep(min(retry_delay * (attempt + 1), remaining))
+
+
 class LiveLink:
     """One robot connection. A bridge redial stays inside the copied pipeline."""
 
@@ -76,6 +95,7 @@ class LiveLink:
         self._speech_held_idle = False
         self._accompanying = False
         self._accompanying_token: object | None = None
+        self._motion_epoch = 0
 
     @classmethod
     async def open(
@@ -103,10 +123,7 @@ class LiveLink:
             return nao
 
         try:
-            nao = await asyncio.wait_for(
-                asyncio.to_thread(_connect),
-                timeout=QI_CONNECT_TIMEOUT_SECS,
-            )
+            nao = await _connect_with_retry(_connect, timeout=QI_CONNECT_TIMEOUT_SECS)
         except Exception as exc:
             raise ConnectionError(f"NAOqi connection failed: {exc}") from exc
 
@@ -636,11 +653,48 @@ class LiveLink:
         elif motion == "shake":
             await body.shake_and_wait()
         elif motion == "sit":
-            await body.go_to_posture("Sit")
+            await self._sit_and_relax()
         elif motion == "stand":
             await body.go_to_posture("Stand")
 
+    async def _sit_and_relax(self) -> None:
+        """Post the sit without blocking NAOqi health checks, then relax."""
+        from naoqi_control.qi import QiCall
+
+        epoch = self._motion_epoch
+        body = self.nao.motion
+        await body.set_stiffness("Body", 1.0)
+        if self._closing or epoch != self._motion_epoch:
+            return
+
+        def start():
+            posture = self.nao.session.service("ALRobotPosture")
+            return QiCall.start(posture, "goToPosture", "Sit", 0.5)
+
+        future = await self.nao.call_qi(start, timeout=5.0)
+        if future is not None:
+            await asyncio.wait_for(
+                QiCall.wait(future, self.nao.call_qi, lambda: self._closing or epoch != self._motion_epoch),
+                timeout=45.0,
+            )
+            if self._closing or epoch != self._motion_epoch:
+                return
+            value = getattr(future, "value", None)
+            if callable(value) and await self.nao.call_qi(value, timeout=5.0) is False:
+                raise RuntimeError("Der Roboter konnte sich nicht hinsetzen.")
+        if self._closing or epoch != self._motion_epoch:
+            return
+        posture = await self.nao.call_qi(
+            lambda: self.nao.session.service("ALRobotPosture").getPosture(), timeout=5.0,
+        )
+        if self._closing or epoch != self._motion_epoch:
+            return
+        if posture not in ("Sit", "SitRelax"):
+            raise RuntimeError("Der Roboter hat die Sitzposition nicht erreicht.")
+        await body.set_stiffness("Body", 0.0)
+
     async def stop_motion(self) -> None:
+        self._motion_epoch += 1
         await self.nao.motion.stop()
         await self.nao.motion.cancel()
 
