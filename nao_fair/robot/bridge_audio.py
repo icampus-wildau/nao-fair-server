@@ -10,10 +10,12 @@ Zuruf session that reads the source then reports the device's input lost (the de
 keeps speaking), ends a listening turn and dials again with its own backoff; this
 module has no redial loop.
 
-Capture that the operator switched off is not a loss: the stream holds no socket
-and waits, without reports. ``close()`` (robot disconnect) shuts the laptop's socket
-at once and ends every stream; a dial that succeeds afterwards is closed unread. The
-bridge process on the robot keeps running.
+A microphone the operator switched off is not this module's business: the device
+pauses its input (``ZurufDevice.pause_input``), Zuruf stops reading, and the stream's
+end closes the socket without a loss (state ``idle``) (vschroeter/Zuruf#487).
+``close()`` (robot disconnect) shuts the laptop's socket at once and ends every
+stream; a dial that succeeds afterwards is closed unread. The bridge process on the
+robot keeps running.
 """
 
 from __future__ import annotations
@@ -33,10 +35,11 @@ from zuruf import AudioFormat, AudioSourceLost, WebSocketAudioSource
 
 logger = logging.getLogger(__name__)
 
-BridgeState = Literal["disabled", "connecting", "ready", "lost", "closed"]
-"""``disabled``: capture is off, no socket. ``connecting``: dialing or waiting for
-the format. ``ready``: the format arrived, audio flows. ``lost``: the last connection
-failed; the reader dials again. ``closed``: the robot was disconnected."""
+BridgeState = Literal["idle", "connecting", "ready", "lost", "closed"]
+"""``idle``: the reader stopped (paused input, closed session), no socket.
+``connecting``: not read yet, dialing or waiting for the format. ``ready``: the format arrived, audio
+flows. ``lost``: the last connection failed; the reader dials again. ``closed``: the
+robot was disconnected."""
 
 BRIDGE_FORMAT = AudioFormat(SAMPLE_RATE, CHANNELS, "int16")
 
@@ -55,7 +58,6 @@ class NaoBridgeMicrophone(WebSocketAudioSource):
         port: int,
         token: str = "",
         *,
-        capture_enabled: bool = True,
         on_change: Callable[[BridgeState, str], None] | None = None,
         connect_timeout_seconds: float = 5.0,
         receive_timeout_seconds: float = 5.0,
@@ -67,30 +69,17 @@ class NaoBridgeMicrophone(WebSocketAudioSource):
         )
         self.host = host
         self.port = port
-        self.state: BridgeState = "connecting" if capture_enabled else "disabled"
+        self.state: BridgeState = "connecting"
         self.detail = ""
         self.bridge_version: str | None = None
         self.dropped_chunks: int | None = None
         self.subscribed: bool | None = None
         self._on_change = on_change
-        self._capture = capture_enabled
         self._wake = asyncio.Event()
 
     def __repr__(self) -> str:
         # The URL may carry the bridge token.
         return f"NaoBridgeMicrophone({self.host}:{self.port}, {self.state})"
-
-    @property
-    def capture_enabled(self) -> bool:
-        return self._capture
-
-    def set_capture(self, enabled: bool) -> None:
-        """Switch capture on or off. Off drops the socket without reporting a loss."""
-        if self.closed or enabled == self._capture:
-            return
-        self._capture = enabled
-        self._set_state("connecting" if enabled else "disabled", "")
-        self._wake.set()
 
     async def close(self) -> None:
         """Robot disconnect: drop the laptop socket now and end every stream."""
@@ -145,15 +134,14 @@ class NaoBridgeMicrophone(WebSocketAudioSource):
 
     async def stream(self) -> AsyncIterator[bytes]:
         """Blocks of whole PCM16 samples from one connection; see the module."""
-        while not self.closed:
-            if not self._capture:
-                self._wake.clear()
-                await self._wake.wait()
-                continue
-            # Capture switched off mid-connection ends the connection, not the stream:
-            # the socket is closed and the next connection starts without leftovers.
-            async for block in self._one_connection():
-                yield block
+        try:
+            while not self.closed:
+                async for block in self._one_connection():
+                    yield block
+        finally:
+            # The reader stopped (paused input, session closed): no socket, no loss.
+            if self.state != "lost":
+                self._set_state("idle", "")
 
     async def _one_connection(self) -> AsyncIterator[bytes]:
         self._set_state("connecting", "")
@@ -166,17 +154,17 @@ class NaoBridgeMicrophone(WebSocketAudioSource):
                 step = asyncio.ensure_future(anext(inner))
                 await asyncio.wait({step, stop}, return_when=asyncio.FIRST_COMPLETED)
                 if not step.done():
-                    return  # closed or capture off; the finally closes the socket
+                    return  # closed; the finally closes the socket
                 try:
                     block = step.result()
                 except StopAsyncIteration:
                     return
                 except AudioSourceLost as error:
-                    if self.closed or not self._capture:
+                    if self.closed:
                         return
                     self._set_state("lost", error.detail)
                     raise
-                if self.closed or not self._capture:
+                if self.closed:
                     return
                 yield block
         finally:

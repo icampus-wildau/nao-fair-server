@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request, WebSocket
 from starlette.websockets import WebSocketDisconnect, WebSocketDisconnected
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
+from zuruf import ZurufProject
 
 from nao_fair.catalog import capabilities
 from nao_fair.conversation import SessionOpener
@@ -44,8 +46,10 @@ def create_app(
     nao_ports: list[int] | None = None,
     bridge_token: str | None = None,
     open_session: SessionOpener | None = None,
+    prepare_project: Callable[[ZurufProject], ZurufProject] | None = None,
 ) -> FastAPI:
-    """Build the fair server. Production calls this with no driver and no session opener."""
+    """Build the fair server. Production calls this with no driver, no session opener
+    and no project hook (tests swap the cloud services with the last two)."""
     settings = Settings.from_env()
     store = Store(db_path or settings.db_path)
     store.open()
@@ -58,6 +62,7 @@ def create_app(
         nao_ports=nao_ports if nao_ports is not None else list(settings.nao_ports),
         bridge_token=settings.bridge_token if bridge_token is None else bridge_token,
         open_session=open_session,
+        prepare_project=prepare_project,
     )
     database = db_path or settings.db_path
     from nao_fair.programs import ProgramService

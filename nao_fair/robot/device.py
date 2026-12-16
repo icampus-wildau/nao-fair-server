@@ -41,3 +41,16 @@ class Nao(ZurufDevice):
 
     async def stop(self) -> None:
         self.link.detach_device(self)
+
+    async def pause_input(self, reason: str = "") -> None:
+        """Microphone or speech recognition switched off (vschroeter/Zuruf#487).
+
+        Zuruf stops reading the bridge (its socket closes, no loss); the robot still
+        speaks answers, phrases and spoken feedback.
+        """
+        await super().pause_input(reason)
+        self.link.note_input_paused(True)
+
+    async def resume_input(self) -> None:
+        await super().resume_input()
+        self.link.note_input_paused(False)

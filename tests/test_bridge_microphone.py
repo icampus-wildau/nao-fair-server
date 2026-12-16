@@ -245,32 +245,25 @@ def test_a_new_connection_starts_clean_after_a_partial_block():
 # -- capture switched off, disconnect, late dial
 
 
-def test_disabled_capture_holds_no_socket_and_reports_no_loss():
+def test_a_reader_that_stops_closes_the_socket_without_a_loss():
+    """A paused input (vschroeter/Zuruf#487): Zuruf stops reading, the socket closes,
+    the state is ``idle``, not ``lost``; reading again dials anew."""
+
     async def scenario():
         async with FakeBridge([FORMAT, "STREAM"]) as bridge:
             states = []
-            microphone = bridge.microphone(
-                capture_enabled=False, on_change=lambda state, detail: states.append(state)
-            )
-            blocks = []
-
-            async def read():
-                async for block in microphone.stream():
-                    blocks.append(block)
-
-            reading = asyncio.create_task(read())
-            await asyncio.sleep(0.3)
-            assert bridge.accepted == 0 and not reading.done()
-            microphone.set_capture(True)
-            await until(lambda: len(blocks) >= 3)
-            microphone.set_capture(False)
+            microphone = bridge.microphone(on_change=lambda state, detail: states.append(state))
+            stream = microphone.stream()
+            assert [await anext(stream) for _ in range(3)] == [BLOCK] * 3
+            await stream.aclose()
             await asyncio.wait_for(bridge.laptop_closed.wait(), 1)
             await asyncio.sleep(0.2)
-            assert not reading.done()  # no loss: the stream waits without a socket
-            assert microphone.state == "disabled" and bridge.open == 0
+            assert microphone.state == "idle" and bridge.open == 0
+            again = microphone.stream()
+            assert await anext(again) == BLOCK and bridge.accepted == 2
+            await again.aclose()
             await microphone.close()
-            await asyncio.wait_for(reading, 1)  # ends without AudioSourceLost
-        assert states == ["connecting", "ready", "disabled", "closed"]
+        assert states == ["ready", "idle", "connecting", "ready", "idle", "closed"]
 
     run(scenario)
 
@@ -538,22 +531,34 @@ async def _first_blocks(microphone: NaoBridgeMicrophone, count: int):
             await microphone.close()
 
 
-def test_switching_capture_off_is_not_a_bridge_loss(tmp_path):
+def test_a_paused_input_is_not_a_bridge_loss(tmp_path):
+    """Microphone off is ``Nao.pause_input`` (vschroeter/Zuruf#487): the socket closes,
+    the session reports the input paused (not lost), readiness is unknown, and resuming
+    dials again."""
+    from nao_fair.robot.device import Nao
+
     async def scenario():
         async with FakeBridge([FORMAT, "STREAM"]) as bridge:
             runtime, link, _ = await connected_link(tmp_path, bridge)
-            async with open_session(Robot(link.microphone, link)) as session:
+            device = Nao(link)
+            async with open_session(device) as session:
                 await until(lambda: runtime._bridge_ready is True)
                 changes = runtime.hub.subscribe()
                 with session.subscribe("audio_source") as events:
-                    link.set_capture(False)
+                    await device.pause_input("Mikrofon aus")
                     await asyncio.wait_for(bridge.laptop_closed.wait(), 1)
+                    paused = await asyncio.wait_for(events.get(), 1)
+                    assert (paused.text, paused.details) == (
+                        "unavailable", {"detail": "Mikrofon aus", "reason": "input_paused"}
+                    )
                     await asyncio.sleep(0.6)
-                    assert runtime._bridge_ready is None
-                    assert events.empty() and session.audio_source_available
-                    link.set_capture(True)
+                    assert runtime._bridge_ready is None and device.input_state == "paused"
+                    assert link.microphone.state == "idle" and bridge.open == 0
+                    assert not await session.activate()  # refused at once
+                    await device.resume_input()
                     await until(lambda: runtime._bridge_ready is True)
-                    assert bridge.accepted == 2 and events.empty()
+                    resumed = await asyncio.wait_for(events.get(), 1)
+                    assert resumed.text == "available" and bridge.accepted == 2
                 ready = [item["ready"] for item in drain(changes) if item["type"] == "bridge.changed"]
                 assert ready == [None, True]
             await link.close()

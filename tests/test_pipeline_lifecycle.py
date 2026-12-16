@@ -158,8 +158,10 @@ def test_events_of_a_replaced_session_are_dropped(tmp_path, monkeypatch):
         async with LiveRobot(tmp_path, monkeypatch) as robot:
             await robot.connect()
             old = robot.runtime._conversation
-            await robot.runtime.apply("robot", _robot_draft(robot.runtime), robot.runtime.applied.revision)
-            await until(lambda: robot.runtime._conversation not in (None, old))
+            # Apply keeps the session since B3 (#487); a reconnect replaces it.
+            await robot.runtime.disconnect()
+            await robot.connect()
+            assert robot.runtime._conversation not in (None, old)
             assert old.closed
             robot.drain()
             late = SessionEvent(kind="history_cleared", state=State.READY, turn_id=None, text="idle")

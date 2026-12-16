@@ -14,9 +14,37 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from zuruf import Credentials, SessionEvent, ZurufDevice, ZurufProject, ZurufSession
+from zuruf import (
+    ConfigurationChanges,
+    Credentials,
+    SessionEvent,
+    ZurufDevice,
+    ZurufProject,
+    ZurufSession,
+)
+
+from nao_fair.models import Applied
 
 logger = logging.getLogger(__name__)
+
+MICROPHONE_OFF = "Mikrofon aus"
+STT_OFF = "Spracherkennung aus"
+
+
+def input_pause(applied: Applied) -> str | None:
+    """Why the robot's input is paused, or ``None`` when it listens (vschroeter/Zuruf#487).
+
+    Microphone off and speech recognition off both pause the device's input: no audio
+    reaches the activation gate, voice turns are refused, typed messages and the robot's
+    own speech keep working. They differ only in the reason. The model switch
+    (``llm_enabled``) is separate: provider ``none`` transcribes voice turns and never
+    answers them.
+    """
+    if not applied.microphone_enabled:
+        return MICROPHONE_OFF
+    if not applied.stt_enabled:
+        return STT_OFF
+    return None
 
 SessionOpener = Callable[[ZurufProject, Credentials, ZurufDevice], Awaitable[ZurufSession]]
 """Opens the session; tests pass one that swaps the cloud services for Zuruf's fakes."""
@@ -53,9 +81,16 @@ class Conversation:
     """One open ``ZurufSession`` and the task that forwards its events."""
 
     def __init__(
-        self, session: ZurufSession, on_event: Callable[[Conversation, SessionEvent], None]
+        self,
+        session: ZurufSession,
+        on_event: Callable[[Conversation, SessionEvent], None],
+        device: ZurufDevice | None = None,
+        input_pause: str | None = None,
     ) -> None:
         self.session = session
+        self.device = device
+        self.input_pause = input_pause
+        """Why the device's input is paused (``MICROPHONE_OFF``, ``STT_OFF``), or ``None``."""
         self._on_event = on_event
         self._pump: asyncio.Task | None = None
         self._closed = False
@@ -68,9 +103,14 @@ class Conversation:
         credentials: Credentials,
         device: ZurufDevice,
         on_event: Callable[[Conversation, SessionEvent], None],
+        *,
+        input_pause: str | None = None,
     ) -> Conversation:
+        if input_pause is not None:
+            # Paused before the session reads it: the bridge is never dialed.
+            await device.pause_input(input_pause)
         session = await opener(project, credentials, device)
-        conversation = cls(session, on_event)
+        conversation = cls(session, on_event, device, input_pause)
         # Subscribe before returning, so no event between open and the first read is lost.
         subscription = session.subscribe(*EVENT_KINDS)
         queue = subscription.__enter__()
@@ -105,13 +145,47 @@ class Conversation:
         return await self.session.activate()
 
     async def stop(self, *, clear: bool) -> None:
-        """End the running turn and the follow-up window; ``clear`` also forgets."""
+        """End the running turn and the follow-up window; ``clear`` also forgets.
+
+        The follow-up window closes before and after the interrupt: one still waiting for
+        ``follow_up_delay_seconds`` never opens, and the stopped answer cannot open one.
+        """
         if self._closed:
             return
+        self.session.close_follow_up()
         await self.session.interrupt(reason="manual")
         self.session.close_follow_up()
         if clear:
             self.session.clear_history()
+
+    async def apply(self, project: ZurufProject, input_pause: str | None) -> ConfigurationChanges:
+        """A robot or language Apply: switch now, forget the conversation, set the input.
+
+        ``session.apply(when="now")`` validates and opens the new services first and
+        interrupts a running turn (reason ``reconfigured``); if it raises, the old
+        configuration, history and input keep running and nothing here changed. After the
+        switch the follow-up window closes and the history is forgotten even when no
+        setting changed. Live context and open scopes stay (Zuruf keeps them on
+        ``apply`` and ``clear_history``); Fair sets none yet.
+        """
+        if self._closed:
+            raise RuntimeError("The conversation is closed.")
+        changes = await self.session.apply(project, when="now")
+        self.session.close_follow_up()
+        self.session.clear_history()
+        await self.set_input(input_pause)
+        return changes
+
+    async def set_input(self, input_pause: str | None) -> None:
+        """Pause the device's input with a reason, or resume it with ``None``."""
+        if self._closed or self.device is None or input_pause == self.input_pause:
+            return
+        if input_pause is None:
+            await self.device.resume_input()
+        elif self.input_pause is None:
+            await self.device.pause_input(input_pause)
+        # Another reason while paused stays paused: no dial in between.
+        self.input_pause = input_pause
 
     async def interrupt_reply(self) -> None:
         """Stop the answer and listen again (a dialog reset during a reply)."""

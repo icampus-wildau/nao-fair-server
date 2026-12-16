@@ -15,7 +15,7 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
-from zuruf import Credentials, ProjectOverlay, ZurufDevice, ZurufProject, ZurufSession
+from zuruf import Answer, Credentials, ProjectOverlay, ZurufDevice, ZurufProject, ZurufSession
 
 from nao_fair.app import create_app
 from nao_fair.robot.live import LiveLink
@@ -27,13 +27,38 @@ ADDRESS = "127.0.0.1"
 class FakeOpener:
     """Opens the session with fake services; records every session and can hold or fail."""
 
-    def __init__(self, *, session: dict[str, Any] | None = None, fail: Exception | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        session: dict[str, Any] | None = None,
+        fail: Exception | None = None,
+        backend: Any = None,
+    ) -> None:
         self.session_settings = session or {}
         self.fail = fail
+        self.backend = backend
+        self.break_services = False
+        """Next projects keep Gladia without a key, so ``session.apply`` fails."""
         self.hold: asyncio.Event | None = None
         self.started = asyncio.Event()
         self.sessions: list[ZurufSession] = []
         self.projects: list[ZurufProject] = []
+
+    def prepare(self, project: ZurufProject) -> ZurufProject:
+        """The runtime's project hook: on open and on Apply, fake services, Fair's rest.
+
+        ``provider = "none"`` for the model (LLM off) stays; otherwise echo answers.
+        """
+        llm = {"provider": "none"} if project.services.llm.provider == "none" else {"provider": "fake"}
+        services: dict[str, Any] = {"llm": llm}
+        if not self.break_services:
+            services["stt"] = {"provider": "fake", "vocabulary": [], "options": {}}
+        overlay = ProjectOverlay(
+            label="test services",
+            services=services,
+            session={"turn_detection": "vad", **self.session_settings},
+        )
+        return project.with_overlay(overlay)
 
     async def __call__(self, project: ZurufProject, credentials: Credentials, device: ZurufDevice) -> ZurufSession:
         self.started.set()
@@ -42,17 +67,25 @@ class FakeOpener:
             await self.hold.wait()
         if self.fail is not None:
             raise self.fail
-        overlay = ProjectOverlay(
-            label="test services",
-            services={
-                "stt": {"provider": "fake", "vocabulary": [], "options": {}},
-                "llm": {"provider": "fake"},
-            },
-            session={"turn_detection": "vad", **self.session_settings},
+        session = await ZurufSession.open(
+            project, credentials=Credentials({}), device=device, backend=self.backend
         )
-        session = await ZurufSession.open(project.with_overlay(overlay), credentials=Credentials({}), device=device)
         self.sessions.append(session)
         return session
+
+
+class HeldBackend:
+    """An answer backend (Zuruf's ``AnswerBackend``) that can hold the robot in thinking."""
+
+    def __init__(self) -> None:
+        self.hold: asyncio.Event | None = None
+        self.asked: list[str] = []
+
+    async def reply(self, question: str, **kwargs: Any) -> Answer:
+        self.asked.append(question)
+        if self.hold is not None:
+            await self.hold.wait()
+        return Answer(text="Okay.", model="held", language="de")
 
 
 class LiveRobot:
@@ -92,6 +125,7 @@ class LiveRobot:
             db_path=self.tmp_path / "fair.sqlite",
             secrets_path=self.tmp_path / "secrets.json",
             open_session=self.opener,
+            prepare_project=self.opener.prepare,
             serve_frontend=False,
         )
         self.app = app

@@ -8,6 +8,7 @@ import logging
 import threading
 import time
 from datetime import datetime, timezone
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import ValidationError
@@ -20,7 +21,13 @@ from nao_fair.compose import (
     project_credentials,
     prompt_sections,
 )
-from nao_fair.conversation import Conversation, SessionOpener, open_zuruf_session
+from nao_fair.conversation import (
+    MICROPHONE_OFF,
+    Conversation,
+    SessionOpener,
+    input_pause,
+    open_zuruf_session,
+)
 from nao_fair.dialog import active_dialog, dialog_dict, line_ids, position_for, reconcile, step
 from nao_fair.events import EventHub
 from nao_fair.models import (
@@ -76,6 +83,7 @@ class Runtime:
         nao_ports: list[int] | None = None,
         bridge_token: str = "",
         open_session: SessionOpener | None = None,
+        prepare_project: Callable[[ZurufProject], ZurufProject] | None = None,
     ) -> None:
         applied, active = store.load_runtime()
         if applied is None:
@@ -113,9 +121,14 @@ class Runtime:
         # The robot's conversation: at most one open session, or one being opened.
         # Connection and session lifetimes are separate (vschroeter/Zuruf#486).
         self._open_session: SessionOpener = open_session or open_zuruf_session
+        # Test seam: tests swap the cloud services in every project the session gets,
+        # when it opens and on Apply. Production passes the composed project unchanged.
+        self._prepare_project = prepare_project or (lambda project: project)
         self._conversation: Conversation | None = None
         self._conversation_task: asyncio.Task | None = None
         self._mirrored: list[tuple[str, str]] = []
+        # One Apply at a time: the revision check, the session switch and the commit.
+        self._apply_lock = asyncio.Lock()
         self.browser_test: Any = None
         self._operator_disconnect = False
         self._autostart_synced: bool | None = None
@@ -556,9 +569,12 @@ class Runtime:
 
         task = asyncio.current_task()
         try:
-            project = self.project(getattr(link, "robot_name", None) or None)
+            project = self._prepare_project(self.project(getattr(link, "robot_name", None) or None))
+            with self.lock:
+                paused = input_pause(self.applied)
             conversation = await Conversation.open(
-                self._open_session, project, self.credentials(), Nao(link), self._on_session_event
+                self._open_session, project, self.credentials(), Nao(link), self._on_session_event,
+                input_pause=paused,
             )
         except Exception as exc:
             # The robot stays connected: phrases, gestures and dialogs keep working.
@@ -598,11 +614,10 @@ class Runtime:
             await conversation.close()
 
     async def _restart_conversation(self) -> None:
-        """Close and reopen the robot's session with the applied project.
+        """Close a session still opening (or none) and open one with the applied project.
 
-        B2's Apply: the new session starts with an empty history, so the visible lines go
-        too. B3 (#487) replaces this with ``session.apply(project, when="now")`` plus
-        ``clear_history()``.
+        Apply uses it only when no session is open: an open one gets
+        ``Conversation.apply`` instead (vschroeter/Zuruf#487).
         """
         with self.lock:
             link = self._link
@@ -642,6 +657,8 @@ class Runtime:
             if kind == "error":
                 code = event.text
                 message = ERROR_MESSAGES.get(code, code)
+                if code == "input_paused" and conversation.input_pause:
+                    message = conversation.input_pause  # the operator's own switch
                 self.hub.emit("action.failed", action="conversation", error=f"Gespräch: {message}")
             state = str(event.display_state)
             if state != self.conversation_state:
@@ -665,17 +682,17 @@ class Runtime:
                 self._append_transcript_locked("visitor" if role == "user" else "nao", content.strip())
 
     async def update_audio(self, patch: dict) -> dict:
-        # Merge only the direct controls; keep conversation, context and other settings.
-        with self.lock:
-            data = self.applied.model_dump()
-            data.update(patch)
-            data["revision"] += 1
-            candidate = Applied.model_validate(data)
-            self.applied = candidate
-            self.store.save_runtime(candidate, self.active_setup_id, self.prompt_snapshot, self.applied_content)
-            self.hub.emit("config.applied", applied=candidate.model_dump(mode="json"), active_setup_id=self.active_setup_id)
-            link = self._link
-            result = self.applied_view_locked()
+        # Merge only the direct controls; keep conversation, history, context and other
+        # settings. Waits for a running Apply, so neither overwrites the other.
+        async with self._apply_lock:
+            with self.lock:
+                data = self.applied.model_dump()
+                data.update(patch)
+                data["revision"] += 1
+                candidate = Applied.model_validate(data)
+                self._commit_applied_locked(candidate)
+                link = self._link
+                result = self.applied_view_locked()
         if link is not None:
             await link.on_audio_changed(candidate)
             await self._push_autostart(link, notice=False)
@@ -692,46 +709,92 @@ class Runtime:
             raise ApiError(422, _validation_message(exc)) from exc
         except ValueError as exc:
             raise ApiError(422, str(exc)) from exc
-        link = None
-        previous_applied = None
-        released: list[tuple[str, str]] = []
-        with self.lock:
-            if expected_revision != self.applied.revision:
-                raise ApiError(409, "revision mismatch")
-            previous_applied = self.applied
-            candidate.revision = self.applied.revision + 1
-            previous = self.conversation_state
-            self.applied = candidate
-            if screen != "interactions":
-                self.conversation_state = "idle"
-            if snapshot is not None:
-                self.prompt_snapshot = snapshot
-                self.applied_content = content
-            self.store.save_runtime(candidate, self.active_setup_id, self.prompt_snapshot, self.applied_content)
-            if screen != "interactions" and previous != "idle":
-                self.hub.emit("conversation.state_changed", state="idle")
-            self.hub.emit(
-                "config.applied",
-                applied=candidate.model_dump(mode="json"),
-                active_setup_id=self.active_setup_id,
-            )
+        async with self._apply_lock:
+            with self.lock:
+                # The revision is checked before anything changes (vschroeter/Zuruf#487).
+                if expected_revision != self.applied.revision:
+                    raise ApiError(409, "revision mismatch")
+                candidate.revision = self.applied.revision + 1
             if screen == "interactions":
-                released = self._touch.flush(time.monotonic(), self._double_tap_armed_locked)
+                return await self._apply_interactions(candidate)
+            return await self._apply_conversation(screen, candidate, snapshot, content)
+
+    async def _apply_interactions(self, candidate: Applied) -> dict:
+        """Mappings, dialogs and Armed: the conversation, its history and state stay."""
+        with self.lock:
+            previous_applied = self.applied
+            self._commit_applied_locked(candidate)
+            released = self._touch.flush(time.monotonic(), self._double_tap_armed_locked)
             link = self._link
             view = self.applied_view_locked()
         for sensor_id, gesture in released:
             self._schedule(self._run_gesture(sensor_id, gesture))
-        if screen == "interactions" and previous_applied is not None:
-            await self._reconcile_applied_position(previous_applied, candidate)
-        if link is not None and screen != "interactions":
-            await link.on_applied(candidate, screen)
-            # The B3 seam (#487): a robot or LLM Apply reaches the session here.
-            await self._restart_conversation()
+        await self._reconcile_applied_position(previous_applied, candidate)
         if link is not None:
             await self._push_autostart(link, notice=True)
-        if screen != "interactions":
-            await self.stop_browser_test("Konfiguration übernommen. Den Mikrofontest erneut starten.")
         return view
+
+    async def _apply_conversation(
+        self, screen: str, candidate: Applied, snapshot: list[str] | None, content: dict[str, str] | None
+    ) -> dict:
+        """A robot or language Apply (vschroeter/Zuruf#487, decision #478).
+
+        The open session switches first with ``session.apply(when="now")``: it interrupts
+        a running turn, and its failure leaves everything as it was (HTTP 502, nothing
+        stored, no ``config.applied``). Then the history is forgotten even when no setting
+        changed, the input follows the microphone and speech recognition switches, and the
+        applied state is stored and published. Without an open session (still opening, or
+        failed) the next one opens with the new project. A browser test stops.
+        """
+        with self.lock:
+            link = self._link
+            conversation = self._conversation
+            captured = dict(content) if content is not None else dict(self.applied_content)
+        try:
+            project = self._prepare_project(
+                compose_project(candidate, captured, getattr(link, "robot_name", None) or None)
+            )
+        except Exception as exc:
+            raise ApiError(422, f"Die Konfiguration ist ungültig: {exc}") from exc
+        if conversation is not None and not conversation.closed:
+            try:
+                await conversation.apply(project, input_pause(candidate))
+            except Exception as exc:
+                logger.warning("The conversation kept its configuration: %s", exc)
+                message = f"Die Konfiguration wurde nicht übernommen: {exc}"
+                with self.lock:
+                    self.hub.emit("action.failed", action="apply", error=message)
+                raise ApiError(502, message) from exc
+        else:
+            conversation = None
+        with self.lock:
+            self._commit_applied_locked(candidate, snapshot, content)
+            if self.conversation_state != "idle":
+                self._set_state_locked("idle")
+            # Robot or language Apply forgets the conversation and its visible lines.
+            self._clear_transcript_locked()
+            view = self.applied_view_locked()
+        if link is not None:
+            await link.on_applied(candidate, screen)
+            if conversation is None:
+                await self._restart_conversation()
+            await self._push_autostart(link, notice=True)
+        await self.stop_browser_test("Konfiguration übernommen. Den Mikrofontest erneut starten.")
+        return view
+
+    def _commit_applied_locked(
+        self, candidate: Applied, snapshot: list[str] | None = None, content: dict[str, str] | None = None
+    ) -> None:
+        self.applied = candidate
+        if snapshot is not None:
+            self.prompt_snapshot = snapshot
+            self.applied_content = content
+        self.store.save_runtime(candidate, self.active_setup_id, self.prompt_snapshot, self.applied_content)
+        self.hub.emit(
+            "config.applied",
+            applied=candidate.model_dump(mode="json"),
+            active_setup_id=self.active_setup_id,
+        )
 
     async def _push_autostart(self, link: Any, *, notice: bool) -> None:
         if link is None or not hasattr(link, "sync_autostart"):
@@ -1142,6 +1205,9 @@ class Runtime:
             raise ApiError(409, _NO_CONVERSATION)
         if await conversation.activate():
             return
+        if conversation.input_pause is not None:
+            raise ApiError(409, "Das Mikrofon ist ausgeschaltet." if conversation.input_pause == MICROPHONE_OFF
+                           else "Die Spracherkennung ist ausgeschaltet.")
         socket_open = getattr(link, "bridge_socket_open", None)
         if socket_open is not None and not socket_open():
             raise ApiError(409, "Die Mikrofonbrücke ist nicht bereit.")

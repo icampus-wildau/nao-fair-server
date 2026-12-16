@@ -48,7 +48,7 @@ Retained (assertions stay true after the migration):
 
 Deliberate changes (decided in #478 and the epic's "One conversation history"):
 
-- **Apply of robot or language clears the visible transcript.** Today the lines stay (`transcript.replaced` is not emitted). Two server tests and one frontend test record this and are inverted by B3 and D2.
+- **Apply of robot or language clears the visible transcript.** Done in B3 (vschroeter/Zuruf#487): the server forgets the history and emits `transcript.replaced` with no lines once; the two server tests and the frontend test now assert that.
 - The visible transcript comes from the gateway history, not from a Fair transcript store and relay (D2). The `picture`/`transcript.*` event shapes change.
 - Stale events are ignored in one place; today the frontend reducer takes any `config.applied`, including an older revision (D2).
 - The application hub is narrowed (D1); the `config.applied` event shape and the multi-window flow are reworked (D1, D3).
@@ -72,8 +72,8 @@ Fate: **keep** stays as is; **replace** is changed by the named ticket.
 | S `every_window_receives_the_new_applied_state` | D1, D3 | replace event name and payload; keep "all windows see the new state" |
 | S `picture_after_reconnect_replaces_state` | D2 | replace: transcript from the gateway snapshot, not `picture.transcript` |
 | S `interactions_apply_keeps_conversation_and_transcript` | B3 | keep |
-| S `llm_apply_returns_to_idle_and_keeps_the_transcript_today` | B3, D2 | **replace**: transcript is cleared; idle stays |
-| S `robot_apply_returns_to_idle_and_keeps_the_transcript_today` | B3, D2 | **replace**: transcript is cleared |
+| S `llm_apply_returns_to_idle_and_clears_the_transcript` | B3 | **inverted by B3**: transcript is cleared (one `transcript.replaced`); idle stays |
+| S `robot_apply_returns_to_idle_and_clears_the_transcript` | B3 | **inverted by B3**: transcript is cleared |
 | S `audio_sliders_keep_the_conversation` | B3 | keep |
 | S `normal_stop_keeps_the_transcript` | B3, C3 | keep; physical cancel is C3 |
 | S `stop_and_clear_interrupts_and_clears` | B3, C3 | keep; the `transcript.replaced` event goes with D2 |
@@ -83,7 +83,7 @@ Fate: **keep** stays as is; **replace** is changed by the named ticket.
 | S `hardware_commands_need_a_robot` | C1, C2 | keep |
 | S `refused_connection_keeps_the_failure` | C1 | keep |
 | S `fake_events_arrive_in_order` | A1, D1 | replace event names with D1's hub; keep ordering |
-| F `transcript and Apply` (robot or language Apply leaves lines) | B3, D2 | **replace**: Apply clears them |
+| F `transcript and Apply` (robot or language Apply) | B3, D2 | **inverted by B3**: `config.applied` plus the server's `transcript.replaced` empties the view; a slider's `config.applied` alone keeps the lines |
 | F other `transcript and Apply` tests | D2 | keep duplicate-id and snapshot-replacement rules |
 | F `interruption and disconnect` (four) | D2 | keep; disconnect also clears gateway lines |
 | F `stale revision` (reducer takes any revision) | D2 | **replace**: ignore stale events |
@@ -94,7 +94,8 @@ Existing tests that already cover retained workflows and are not duplicated:
 
 | Existing test file | Owner |
 |---|---|
-| `test_prompt_snapshot.py`, `test_mvp_validation.py`, `test_operator_ux.py` | B1, A4 |
+| `test_prompt_snapshot.py`, `test_operator_ux.py` | B1, A4 |
+| `test_apply_stop_modes.py`, `test_manual_message.py`, `test_mvp_validation.py` | B3: Apply over the four states, failed and stale Apply, keep/forget table, stop and follow-up, typed turns, service modes |
 | `test_pending_connection.py`, `test_disconnect.py`, `test_known_robots.py`, `test_naoqi_connect_retry.py` | B2, C1 |
 | `test_pipeline_lifecycle.py` | B2 replaced it: the robot's Zuruf session lifecycle (fake services, fake bridge, fake NAOqi) |
 | `test_browser_pipeline.py`, `test_browser_audio.py` | F1 deletes with the booth; browser path E1-E3 |

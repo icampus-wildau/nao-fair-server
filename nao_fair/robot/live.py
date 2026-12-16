@@ -294,7 +294,8 @@ class LiveLink:
 
         set_tts_word_replacements(self.runtime.replacement_pairs(applied))
         await self._prepare_audio(applied)
-        self.set_capture(bool(applied.microphone_enabled))
+        # Microphone and speech recognition switches reach the session's device
+        # (``Nao.pause_input``), not the bridge (vschroeter/Zuruf#487).
 
     async def on_audio_changed(self, applied: Applied) -> None:
         def update() -> None:
@@ -309,16 +310,20 @@ class LiveLink:
     def bridge_readiness(self) -> bool | None:
         """True once the socket is up; False while the session redials a lost bridge.
 
-        ``None`` while the first dial is still open, while capture is switched off (no
-        loss), and while no session reads the bridge.
+        ``None`` while the first dial is still open, while the device's input is paused
+        (microphone or speech recognition switched off; no loss), and while no session
+        reads the bridge.
         """
         microphone = self.microphone
         state = None if microphone is None else microphone.state
+        device = self._device
+        if device is not None and getattr(device, "input_state", None) == "paused":
+            return None
         if state == "ready":
             return True
-        if self._device is None:
+        if device is None:
             return None
-        if state in ("disabled", "closed") or (state == "connecting" and not self._bridge_ever_ready):
+        if state in ("idle", "closed") or (state == "connecting" and not self._bridge_ever_ready):
             return None
         return False
 
@@ -337,16 +342,16 @@ class LiveLink:
                 self._address,
                 self._bridge_port,
                 self._bridge_token,
-                capture_enabled=bool(applied.microphone_enabled),
                 on_change=self._bridge_changed,
             )
         return self.microphone
 
-    def set_capture(self, enabled: bool) -> None:
-        """Operator switch: off closes the bridge socket without counting as a loss."""
-        microphone = self.microphone
-        if microphone is not None:
-            microphone.set_capture(enabled)
+    def note_input_paused(self, paused: bool) -> None:
+        """The device paused or resumed its input; resuming dials as a first dial again."""
+        if paused:
+            self._bridge_ever_ready = False
+        if self._device is not None:
+            self._publish_bridge()
 
     async def attach_device(self, device: Any) -> None:
         """Hand the bridge to a Zuruf device whose ``microphone()`` is ``self.microphone``.
@@ -370,9 +375,6 @@ class LiveLink:
     def _bridge_changed(self, state: str, detail: str) -> None:
         if state == "ready":
             self._bridge_ever_ready = True
-        elif state == "disabled":
-            # Switching capture back on is a first dial again, not a redial after a loss.
-            self._bridge_ever_ready = False
         elif state == "lost":
             # The detail never holds the URL, so the token stays out of the log.
             logger.warning("Microphone bridge lost: %s", detail)

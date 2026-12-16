@@ -79,8 +79,8 @@ def test_apply_and_activate_without_a_robot(tmp_path) -> None:
         assert client.get("/api/config/applied").json()["applied"]["volume"] == 40
 
         client.post("/api/robot/connect", json={"address": "192.0.2.10"})
-        driver.append_transcript("visitor", "bleibt stehen")
-        kept = client.post(
+        driver.append_transcript("visitor", "geht weg")
+        cleared = client.post(
             "/api/config/apply",
             json={
                 "screen": "robot",
@@ -88,11 +88,12 @@ def test_apply_and_activate_without_a_robot(tmp_path) -> None:
                 "expected_revision": revision + 1,
             },
         )
-        assert kept.status_code == 200
+        assert cleared.status_code == 200
         with client.websocket_connect("/api/events") as ws:
             picture = ws.receive_json()
         assert picture["conversation_state"] == "idle"
-        assert [line["text"] for line in picture["transcript"]] == ["bleibt stehen"]
+        # A robot Apply forgets the conversation and its lines (#478, vschroeter/Zuruf#487).
+        assert picture["transcript"] == []
         assert picture["connection"]["state"] == "connected"
         assert picture["applied"]["volume"] == 41
         assert client.get("/api/robot/status").json()["state"] == "connected"

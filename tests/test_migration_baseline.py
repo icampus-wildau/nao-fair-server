@@ -167,10 +167,9 @@ def test_baseline_interactions_apply_keeps_conversation_and_transcript(baseline)
     assert len(baseline.runtime.transcript) == 2
 
 
-def test_baseline_llm_apply_returns_to_idle_and_keeps_the_transcript_today(baseline):
-    """B3 / D2. REPLACED. Deliberate change (#478): Apply of robot or language clears the
-    visible transcript. Today the lines stay; the migration inverts the transcript assertion
-    and keeps the return to idle.
+def test_baseline_llm_apply_returns_to_idle_and_clears_the_transcript(baseline):
+    """B3. INVERTED by B3 (vschroeter/Zuruf#487, decision #478): Apply of robot or language
+    returns to idle and clears the visible transcript (it kept it before B3).
     """
     baseline.connect()
     ScriptedRobot(baseline.driver).play()
@@ -178,13 +177,12 @@ def test_baseline_llm_apply_returns_to_idle_and_keeps_the_transcript_today(basel
     assert baseline.apply("llm", baseline.llm_draft(knowledge_ids=[])).status_code == 200
     assert baseline.client.get("/api/robot/status").json()["conversation_state"] == "idle"
     assert "conversation.state_changed" in _types(events)
-    # CURRENT behavior, replaced by B3/D2: the transcript survives.
-    assert len(baseline.runtime.transcript) == 2
-    assert "transcript.replaced" not in _types(events)
+    assert baseline.runtime.transcript == []
+    assert _types(events).count("transcript.replaced") == 1
 
 
-def test_baseline_robot_apply_returns_to_idle_and_keeps_the_transcript_today(baseline):
-    """B3 / D2. REPLACED. Same deliberate change as the language Apply, for the robot screen."""
+def test_baseline_robot_apply_returns_to_idle_and_clears_the_transcript(baseline):
+    """B3. INVERTED by B3: same rule as the language Apply, for the robot screen."""
     from nao_fair.models import RobotDraft
 
     baseline.connect()
@@ -194,7 +192,7 @@ def test_baseline_robot_apply_returns_to_idle_and_keeps_the_transcript_today(bas
     draft["volume"] = 55
     assert baseline.apply("robot", draft, applied["revision"]).status_code == 200
     assert baseline.client.get("/api/robot/status").json()["conversation_state"] == "idle"
-    assert len(baseline.runtime.transcript) == 2  # CURRENT; B3/D2 clears it
+    assert baseline.runtime.transcript == []
 
 
 def test_baseline_audio_sliders_keep_the_conversation(baseline):

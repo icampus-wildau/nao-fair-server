@@ -27,13 +27,17 @@ Payload fields and validation ranges are defined by `nao_fair/models.py` and
 
 | Operation | Runtime effect |
 |---|---|
-| Apply `robot` or `llm` | Close and reopen the robot's Zuruf session with the new project (until B3 applies it to the running session), return to Idle, forget the conversation and its visible lines; stop a browser microphone test. Without a robot (test driver) the transcript stays |
+| Apply `robot` or `llm` | Switch the running Zuruf session to the new project (`session.apply(when="now")`, which interrupts a running turn), close the follow-up window, forget the conversation and its visible lines even when no setting changed, set the microphone/speech-recognition input, return to Idle; stop a browser microphone test. Also without a session (test driver, failed session) the lines go |
 | Apply `interactions` | Update mappings and reconcile dialog position; keep the conversation and context |
 | Direct volume/speed slider | Persist on release and retune audio, keeping the conversation and context |
 | Load/save scenario or save library text | No change to applied runtime configuration |
 
-Apply checks `expected_revision`; a stale revision returns HTTP 409. Events update
-the applied state in all windows. A dirty draft in another window is retained
+Apply checks `expected_revision` before anything changes; a stale revision returns
+HTTP 409. A robot or language Apply that the session cannot take (a missing key, an
+invalid service) returns HTTP 502 with `action.failed` (`apply`) and changes nothing:
+no stored row, no `config.applied`, the old configuration and conversation run on.
+Events update the applied state in all windows. The exact transitions are in
+[Conversation transitions](#conversation-transitions). A dirty draft in another window is retained
 with a notice; a clean draft follows the new state. Studio applies language and
 interactions through their separate API calls, so a combined Studio Apply is not
 one atomic request.
@@ -135,8 +139,10 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
   the bridge version and dropped chunks from status messages. A broken contract,
   a released robot microphone or a lost socket is a loss: the Zuruf session ends
   a listening turn and redials; the operator sees the bridge as not ready.
-  Switching capture off closes the socket and is no loss (bridge readiness
-  unknown, no warning). A new connection never continues the previous one.
+  Switching the microphone or speech recognition off pauses the device's input
+  (`Nao.pause_input`): Zuruf stops reading, the socket closes, and it is no loss
+  (bridge readiness unknown, no warning). A new connection never continues the
+  previous one.
 - Disconnect stops speech and conversation, cancels a running gesture, clears
   model context and transcript, closes the laptop's bridge socket, and releases
   Standby. It preserves applied configuration and the current posture. The robot
@@ -153,7 +159,7 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
   transcript lines. Press flashes, drafts, and secret values are not replayed.
 - Transcript lives in server memory until D2 renders the gateway history. Disconnect,
   a different robot, a cleared conversation (including Zuruf's idle reset), a robot or
-  LLM Apply with a robot, or restarting the server clears it; a browser reload
+  LLM Apply, or restarting the server clears it; a browser reload
   receives the retained lines. Stopping a conversation without clearing keeps it.
   Fixed phrases and dialog lines are added by Fair and are not part of Zuruf's
   history (C5), so an idle reset only happens after a conversation turn.
@@ -165,6 +171,52 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
 Sources: `runtime.py`, `conversation.py`, `robot/device.py`, `robot/live.py`, `robot/bridge_audio.py`, `browser_audio.py`; tests in
 `test_pending_connection.py`, `test_disconnect.py`, `test_audio_and_probe.py`, `test_bridge_microphone.py`,
 `test_pipeline_lifecycle.py`, `test_event_stream.py`, `test_browser_pipeline.py`.
+
+## Conversation transitions
+
+What each operator or robot action does to the robot's conversation (vschroeter/Zuruf#487).
+"State" is `conversation_state` (`idle`, `listening`, `thinking`, `speaking`); "lines" are
+the visible transcript lines and Zuruf's history together, which never differ. A frontend
+renders state from `conversation.state_changed` and lines from `transcript.message` and
+`transcript.replaced` only; it never clears lines on `config.applied` by itself.
+
+| Action (API) | From | Result | Events to the windows |
+|---|---|---|---|
+| Apply `robot` or `llm` (`POST /api/config/apply`) | any state | The open session switches at once, a running turn is interrupted (the robot stops talking), no follow-up window opens, history forgotten, then `idle`. Same session, no reconnect | `config.applied`, `conversation.state_changed` `idle` (if not idle), `transcript.replaced` `[]` (once, if there were lines) |
+| same, the session refuses the project | any state | HTTP 502, nothing changes: state, lines, stored and applied configuration stay | `action.failed` `apply` |
+| same, no open session (still opening, failed) | `idle` | Stored and published; the next session opens with it | as above |
+| any Apply with a stale `expected_revision` | any state | HTTP 409 before any change | none |
+| Apply `interactions` | any state | Mappings and dialog position only; state and lines stay | `config.applied` |
+| Volume/speed slider (`PATCH /api/robot/audio`) | any state | Hardware retuned and stored; state and lines stay | `config.applied` |
+| Load or save a scenario, save library text | any state | Drafts and library only | none for the conversation |
+| Start (`POST /api/conversation/start`, button) | `idle` | One voice turn: `listening` | `conversation.state_changed` |
+| same | `listening` | HTTP 409 "Das Gespräch läuft bereits." | none |
+| same, microphone or speech recognition off | `idle` | HTTP 409 "Das Mikrofon ist ausgeschaltet." / "Die Spracherkennung ist ausgeschaltet." | `action.failed` `conversation`, "Gespräch: Mikrofon aus" / "Gespräch: Spracherkennung aus" |
+| Typed message (`POST /api/conversation/message`) | `idle`, `listening` | A text turn (`submit_text`): `thinking`, `speaking`, then `idle` or the follow-up window | `transcript.message` visitor and NAO line |
+| same | `thinking`, `speaking` | HTTP 409 "Bitte die laufende Antwort abwarten." | none |
+| same, model off (`llm_enabled = false`) | `idle` | Transcription only: the visitor line, no answer, nothing spoken | `transcript.message` visitor |
+| Stop (`POST /api/conversation/stop`, button) | any state | Interrupt, close a pending or open follow-up window: `idle`; lines stay | `conversation.state_changed` |
+| Stop and clear (`POST /api/conversation/stop-and-clear`, spoken stop) | any state | As stop, then history forgotten | as stop, `transcript.replaced` `[]` |
+| Dialog reset | any state | A reply stops and the robot listens again; lines stay | dialog events |
+| Idle reset (`history_reset_seconds` without a turn) | `idle` | History forgotten | `transcript.replaced` `[]` |
+| A turn fails (no speech, lost STT connection, model error) | `listening`, `thinking` | `idle`; Zuruf's default failure phrase is spoken once per `cooldown_seconds` (10 s) through the robot; a lost STT connection never becomes a line or an answer | `action.failed` `conversation` |
+
+Service modes:
+
+| Applied | Voice turns | Typed turns | Robot speech, gestures | Bridge |
+|---|---|---|---|---|
+| microphone off | refused (`input_paused`, reason "Mikrofon aus") | answered | work | not read, socket closed, readiness unknown |
+| speech recognition off | refused (reason "Spracherkennung aus") | answered | work | as microphone off |
+| model off | transcribed, never answered | transcribed only | work | read |
+| no cloud keys | session fails to open (`action.failed` `conversation`) | HTTP 409 | work | not read |
+
+Live context and scopes: Fair sets none yet. Zuruf keeps both across `apply` and
+`clear_history`, so a later ticket that adds them (dialog step, robot state) must remove
+them itself where a robot or language Apply should forget them.
+
+Sources: `runtime.py`, `conversation.py`, `robot/device.py`; tests in
+`test_apply_stop_modes.py`, `test_manual_message.py`, `test_mvp_validation.py`,
+`test_migration_baseline.py`.
 
 ## Gestures and actions
 
