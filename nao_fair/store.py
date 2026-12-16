@@ -1,4 +1,9 @@
-"""SQLite store for content, scenarios, and the applied configuration."""
+"""SQLite store for content, scenarios, and the applied configuration.
+
+A fresh database gets these tables; an existing one is opened as it is (no migration).
+Tables and meta keys of earlier versions (presets, setups, the prompt snapshot) stay
+untouched and unread.
+"""
 
 from __future__ import annotations
 
@@ -61,21 +66,6 @@ class Store:
                 markdown TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS presets (
-                id TEXT PRIMARY KEY,
-                kind TEXT NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS setups (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                description TEXT NOT NULL,
-                preset_ids TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
             CREATE TABLE IF NOT EXISTS scenarios (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -87,40 +77,6 @@ class Store:
         )
         conn.commit()
         self._conn = conn
-        self._migrate_scenarios()
-
-    def _migrate_scenarios(self) -> None:
-        if self.meta_get("scenarios_ready") == "1":
-            return
-        setups = self.list_setups()
-        if not setups:
-            return
-        from nao_fair.scenarios import legacy_scenario_document
-
-        presets = {item["id"]: item for item in self.list_presets()}
-        applied_raw = self.meta_get("applied")
-        applied = json.loads(applied_raw) if applied_raw else None
-        with self._lock:
-            self.conn.execute("BEGIN IMMEDIATE")
-            try:
-                if isinstance(applied, dict):
-                    for setup in setups:
-                        document = legacy_scenario_document(setup, presets, applied)
-                        if document is None:
-                            continue
-                        self.conn.execute(
-                            "INSERT OR IGNORE INTO scenarios(id, name, description, document, updated_at) "
-                            "VALUES(?, ?, ?, ?, ?)",
-                            (setup["id"], setup["name"], setup["description"], json.dumps(document), now_iso()),
-                        )
-                self.conn.execute(
-                    "INSERT INTO meta(key, value) VALUES('scenarios_ready', '1') "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-                )
-                self.conn.commit()
-            except Exception:
-                self.conn.rollback()
-                raise
 
     def close(self) -> None:
         with self._lock:
@@ -151,24 +107,14 @@ class Store:
     def seed_complete(self) -> bool:
         return self.meta_get("seed_complete") == "1"
 
-    def save_runtime(self, applied: Applied, active_setup_id: str | None, prompt_snapshot: list[str] | None = None, applied_content: dict[str, str] | None = None) -> None:
+    def save_runtime(self, applied: Applied, applied_content: dict[str, str] | None = None) -> None:
+        """Store the applied settings and, after a language Apply, the content it captured."""
         with self._lock:
             self.conn.execute(
                 "INSERT INTO meta(key, value) VALUES('applied', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (applied.model_dump_json(),),
             )
-            self.conn.execute(
-                "INSERT INTO meta(key, value) VALUES('active_setup_id', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (active_setup_id or "",),
-            )
-            if prompt_snapshot is not None:
-                self.conn.execute(
-                    "INSERT INTO meta(key, value) VALUES('prompt_snapshot', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (json.dumps(prompt_snapshot),),
-                )
             if applied_content is not None:
                 self.conn.execute(
                     "INSERT INTO meta(key, value) VALUES('applied_content', ?) "
@@ -177,12 +123,11 @@ class Store:
                 )
             self.conn.commit()
 
-    def load_runtime(self) -> tuple[Applied | None, str | None]:
+    def load_runtime(self) -> Applied | None:
         raw = self.meta_get("applied")
-        active = self.meta_get("active_setup_id") or None
         if not raw:
-            return None, None
-        return Applied.model_validate_json(raw), active
+            return None
+        return Applied.model_validate_json(raw)
 
     def load_known_robots(self) -> list[dict[str, str]]:
         return known_robots_from(self.meta_get("known_robots"))
@@ -237,13 +182,6 @@ class Store:
                 self.conn.execute(
                     "INSERT INTO meta(key, value) VALUES('applied', ?)",
                     (applied.model_dump_json(),),
-                )
-                self.conn.execute(
-                    "INSERT INTO meta(key, value) VALUES('active_setup_id', ?)",
-                    ("",),
-                )
-                self.conn.execute(
-                    "INSERT INTO meta(key, value) VALUES('scenarios_ready', '1')"
                 )
                 self.conn.execute(
                     "INSERT INTO meta(key, value) VALUES('seed_complete', '1')"
@@ -318,92 +256,6 @@ class Store:
             self.conn.commit()
         return cursor.rowcount > 0
 
-    def list_presets(self, kind: str | None = None) -> list[dict]:
-        with self._lock:
-            if kind is None:
-                rows = self.conn.execute("SELECT * FROM presets ORDER BY name, id").fetchall()
-            else:
-                rows = self.conn.execute(
-                    "SELECT * FROM presets WHERE kind = ? ORDER BY name, id", (kind,)
-                ).fetchall()
-        return [_preset(row) for row in rows]
-
-    def get_preset(self, preset_id: str) -> dict | None:
-        with self._lock:
-            row = self.conn.execute("SELECT * FROM presets WHERE id = ?", (preset_id,)).fetchone()
-        return None if row is None else _preset(row)
-
-    def create_preset(self, kind: str, name: str, description: str, payload: dict) -> dict:
-        item = {
-            "id": str(uuid4()),
-            "kind": kind,
-            "name": name,
-            "description": description,
-            "payload": payload,
-            "updated_at": now_iso(),
-        }
-        with self._lock:
-            self.conn.execute(
-                "INSERT INTO presets(id, kind, name, description, payload, updated_at) "
-                "VALUES(?, ?, ?, ?, ?, ?)",
-                (item["id"], kind, name, description, json.dumps(payload), item["updated_at"]),
-            )
-            self.conn.commit()
-        return {key: item[key] for key in ("id", "kind", "name", "description", "payload")}
-
-    def update_preset(self, preset_id: str, name: str, description: str, payload: dict) -> dict | None:
-        updated = now_iso()
-        with self._lock:
-            cursor = self.conn.execute(
-                "UPDATE presets SET name = ?, description = ?, payload = ?, updated_at = ? WHERE id = ?",
-                (name, description, json.dumps(payload), updated, preset_id),
-            )
-            self.conn.commit()
-            if cursor.rowcount == 0:
-                return None
-            row = self.conn.execute("SELECT * FROM presets WHERE id = ?", (preset_id,)).fetchone()
-        return None if row is None else _preset(row)
-
-    def delete_preset(self, preset_id: str) -> bool:
-        with self._lock:
-            cursor = self.conn.execute("DELETE FROM presets WHERE id = ?", (preset_id,))
-            self.conn.commit()
-        return cursor.rowcount > 0
-
-    def list_setups(self) -> list[dict]:
-        with self._lock:
-            rows = self.conn.execute("SELECT * FROM setups ORDER BY name, id").fetchall()
-        return [_setup(row) for row in rows]
-
-    def get_setup(self, setup_id: str) -> dict | None:
-        with self._lock:
-            row = self.conn.execute("SELECT * FROM setups WHERE id = ?", (setup_id,)).fetchone()
-        return None if row is None else _setup(row)
-
-    def create_setup(self, name: str, description: str, preset_ids: dict[str, str]) -> dict:
-        item_id = str(uuid4())
-        updated = now_iso()
-        with self._lock:
-            self.conn.execute(
-                "INSERT INTO setups(id, name, description, preset_ids, updated_at) "
-                "VALUES(?, ?, ?, ?, ?)",
-                (item_id, name, description, json.dumps(preset_ids), updated),
-            )
-            self.conn.commit()
-        return {"id": item_id, "name": name, "description": description, "preset_ids": preset_ids}
-
-    def update_setup(self, setup_id: str, name: str, description: str, preset_ids: dict[str, str]) -> dict | None:
-        updated = now_iso()
-        with self._lock:
-            cursor = self.conn.execute(
-                "UPDATE setups SET name = ?, description = ?, preset_ids = ?, updated_at = ? WHERE id = ?",
-                (name, description, json.dumps(preset_ids), updated, setup_id),
-            )
-            self.conn.commit()
-            if cursor.rowcount == 0:
-                return None
-        return {"id": setup_id, "name": name, "description": description, "preset_ids": preset_ids}
-
     def list_scenarios(self) -> list[dict]:
         from nao_fair.scenarios import public_scenario
 
@@ -452,13 +304,6 @@ class Store:
             self.conn.commit()
         return cursor.rowcount > 0
 
-    def delete_setup(self, setup_id: str) -> bool:
-        with self._lock:
-            cursor = self.conn.execute("DELETE FROM setups WHERE id = ?", (setup_id,))
-            self.conn.commit()
-        return cursor.rowcount > 0
-
-
     def remove_with_replacement(self, category: str, item_id: str, replacement_id: str | None) -> bool:
         from nao_fair.scenarios import content_ids, replace_content_id
 
@@ -493,25 +338,6 @@ def _content(row: sqlite3.Row) -> dict[str, Any]:
         "name": row["name"],
         "markdown": row["markdown"],
         "updated_at": row["updated_at"],
-    }
-
-
-def _preset(row: sqlite3.Row) -> dict[str, Any]:
-    return {
-        "id": row["id"],
-        "kind": row["kind"],
-        "name": row["name"],
-        "description": row["description"],
-        "payload": json.loads(row["payload"]),
-    }
-
-
-def _setup(row: sqlite3.Row) -> dict[str, Any]:
-    return {
-        "id": row["id"],
-        "name": row["name"],
-        "description": row["description"],
-        "preset_ids": json.loads(row["preset_ids"]),
     }
 
 

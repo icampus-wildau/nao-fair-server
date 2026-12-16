@@ -16,7 +16,7 @@ SYSTEM_PROMPT = (
 )
 
 # Applied settings of a new install. They must satisfy `catalog.TIMING_RANGES`
-# and Zuruf's validation; `seed.py` reads them without importing the booth.
+# and Zuruf's validation; `seed.py` reads them.
 OUTPUT_VOLUME = 50
 SPEECH_SPEED = 80
 POSTURE = "Sit"

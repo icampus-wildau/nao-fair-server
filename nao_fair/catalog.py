@@ -58,27 +58,6 @@ GLADIA_REGIONS: tuple[str, ...] = ("eu-west", "us-west")
 LANGUAGE_PATTERN = r"^[a-z]{2}$"
 """An ISO 639-1 code in lowercase, as Zuruf's `language`."""
 
-SETUP_SLOTS: tuple[str, ...] = (
-    "system_prompt",
-    "knowledge_bundle",
-    "local_context",
-    "personality",
-    "llm",
-    "voice",
-    "stt_vocabulary",
-    "tts_replacements",
-    "interaction_mappings",
-)
-
-CONTENT_KINDS: tuple[str, ...] = (
-    "system_prompt",
-    "knowledge",
-    "local_context",
-    "personality",
-)
-
-PRESET_KINDS: tuple[str, ...] = SETUP_SLOTS
-
 
 def capabilities() -> dict:
     return {

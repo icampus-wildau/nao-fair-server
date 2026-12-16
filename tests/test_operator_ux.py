@@ -93,12 +93,14 @@ def test_system_does_not_mark_a_disconnected_audio_stream_ready(tmp_path):
     with TestClient(app) as client:
         runtime=app.state.runtime
         runtime.connection.state='connected'
-        stream=SimpleNamespace(is_connected=False)
-        runtime._link=SimpleNamespace(session=SimpleNamespace(_transport=SimpleNamespace(_session=stream)))
+        status={'state': 'connecting', 'detail': '', 'version': None, 'dropped_chunks': None}
+        runtime._link=SimpleNamespace(bridge_status=lambda: dict(status))
         try:
             assert client.get('/api/system').json()['checks']['bridge']['state']=='waiting'
-            stream.is_connected=True
-            assert client.get('/api/system').json()['checks']['bridge']['state']=='ready'
+            status.update(state='ready', version='1.2.0', dropped_chunks=3)
+            bridge=client.get('/api/system').json()['checks']['bridge']
+            assert bridge['state']=='ready'
+            assert 'Version 1.2.0' in bridge['detail'] and '3 verworfene' in bridge['detail']
         finally:
             runtime._link=None
             runtime.connection.state='disconnected'

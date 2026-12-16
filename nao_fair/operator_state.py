@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from nao_fair.runtime import Runtime
 
-API_VERSION = 2
+API_VERSION = 3
+"""3: no ``active_setup_id`` and no ``setup_*`` report fields (vschroeter/Zuruf#500)."""
 
 
 def references(runtime: Runtime, category: str, item_id: str) -> dict:
@@ -27,11 +28,17 @@ async def system_report(runtime: Runtime, probe: bool = False) -> dict:
     nao_state = 'ready' if connected else 'disconnected'
     bridge_state = 'ready' if connected else 'unknown'
     stream_connected = None
+    bridge_detail = ''
     if connected and runtime.driver is None:
-        transport = getattr(getattr(runtime._link, 'session', None), '_transport', None)
-        client = getattr(transport, '_session', None)
-        stream_connected = bool(getattr(client, 'is_connected', False))
+        # What the session's bridge source last reported (robot.bridge_audio).
+        read_status = getattr(runtime._link, 'bridge_status', None)
+        status = read_status() if read_status else {'state': None, 'version': None, 'dropped_chunks': None}
+        stream_connected = status['state'] == 'ready'
         bridge_state = 'ready' if stream_connected else 'waiting'
+        if status['version']:
+            bridge_detail += f" · Version {status['version']}"
+        if status['dropped_chunks']:
+            bridge_detail += f" · {status['dropped_chunks']} verworfene Audioblöcke"
     reachable = None
     if probe and connection['address'] and runtime.driver is None:
         from nao_fair.robot.probe import tcp_accepts, bridge_accepts
@@ -44,12 +51,11 @@ async def system_report(runtime: Runtime, probe: bool = False) -> dict:
     from nao_fair.programs import autostart_check
     checks = {
         'nao': {'state': nao_state, 'detail': connection.get('failure') or connection.get('address') or 'Keine Adresse verbunden.', 'action': 'address'},
-        'bridge': {'state': bridge_state, 'detail': f'Mikrofonbrücke · Port {runtime.bridge_port}' + (' · Audio-Stream wird verbunden.' if bridge_state == 'waiting' else ''), 'action': 'bridge'},
+        'bridge': {'state': bridge_state, 'detail': f'Mikrofonbrücke · Port {runtime.bridge_port}' + bridge_detail + (' · Audio-Stream wird verbunden.' if bridge_state == 'waiting' else ''), 'action': 'bridge'},
         'autostart': await autostart_check(runtime, connected=connected, reachable=reachable),
     }
     for slot in ('openai', 'gladia'):
         present = runtime.secrets.status(slot) != 'missing'
         checks[slot] = {'state': 'ready' if present else 'missing', 'detail': 'Schlüssel vorhanden; Cloud-Zugang nicht geprüft.' if present else 'Schlüssel fehlt.', 'action': 'keys'}
     return {'api_version': API_VERSION, 'started_at': runtime.started_at, 'checks': checks,
-            'conversation_ready': connected and checks['bridge']['state'] == 'ready' and (not runtime.applied.llm_enabled or checks['openai']['state'] == 'ready') and (not runtime.applied.stt_enabled or checks['gladia']['state'] == 'ready'),
-            'setup_modified': False, 'setup_changes': [], 'setup_error': None}
+            'conversation_ready': connected and checks['bridge']['state'] == 'ready' and (not runtime.applied.llm_enabled or checks['openai']['state'] == 'ready') and (not runtime.applied.stt_enabled or checks['gladia']['state'] == 'ready')}

@@ -151,7 +151,7 @@ def test_a_failed_apply_changes_nothing_and_says_so(tmp_path, monkeypatch):
             await robot.connect()
             await converse(robot)
             before = robot.runtime.applied
-            stored = robot.runtime.store.load_runtime()[0]
+            stored = robot.runtime.store.load_runtime()
             robot.drain()
             opener.break_services = True  # the new project needs a Gladia key
             with pytest.raises(ApiError) as failed:
@@ -159,7 +159,7 @@ def test_a_failed_apply_changes_nothing_and_says_so(tmp_path, monkeypatch):
             assert failed.value.status == 502
             assert "nicht übernommen" in failed.value.message
             assert robot.runtime.applied == before
-            assert robot.runtime.store.load_runtime()[0] == stored
+            assert robot.runtime.store.load_runtime() == stored
             assert len(lines(robot)) == 2
             events = robot.drain()
             assert "config.applied" not in types(events)
@@ -277,7 +277,7 @@ def test_the_audio_slider_retunes_hardware_and_persists_without_a_reset(tmp_path
             session_revision = robot.runtime._conversation.session.revision
             await robot.runtime.update_audio({"volume": 33, "speech_speed": 120})
             assert (volumes, speeds) == ([33], [120])
-            assert robot.runtime.store.load_runtime()[0].volume == 33
+            assert robot.runtime.store.load_runtime().volume == 33
             assert robot.runtime._conversation.session.revision == session_revision
 
     run(scenario)
@@ -293,14 +293,14 @@ def test_library_edits_and_scenarios_leave_the_running_conversation_alone(tmp_pa
             await converse(robot)
             runtime = robot.runtime
             session = runtime._conversation.session
-            before = (runtime.applied, dict(runtime.applied_content), runtime.prompt_snapshot, session.revision, lines(robot))
+            before = (runtime.applied, dict(runtime.applied_content), runtime.project("Milo"), session.revision, lines(robot))
             robot.drain()
             prompt = runtime.store.get_content(runtime.applied.system_prompt_id)
             runtime.store.update_content(prompt["id"], prompt["name"], "# Ganz anders")
             created = runtime.store.create_content("local_context", "Neu", "Text")
             runtime.store.delete_content(created["id"])
             assert runtime.store.get_content(prompt["id"])["markdown"] == "# Ganz anders"
-            after = (runtime.applied, dict(runtime.applied_content), runtime.prompt_snapshot, session.revision, lines(robot))
+            after = (runtime.applied, dict(runtime.applied_content), runtime.project("Milo"), session.revision, lines(robot))
             assert after == before
             assert runtime._conversation.session is session
             assert robot.drain() == []
@@ -315,7 +315,7 @@ def test_an_invalid_apply_with_a_running_conversation_changes_nothing(tmp_path, 
             await converse(robot)
             runtime = robot.runtime
             session = runtime._conversation.session
-            before = (runtime.applied, session.revision, lines(robot), runtime.store.load_runtime()[0])
+            before = (runtime.applied, session.revision, lines(robot), runtime.store.load_runtime())
             robot.drain()
             for screen, draft in (
                 ("robot", robot_draft(runtime, listen_seconds=0)),
@@ -325,7 +325,7 @@ def test_an_invalid_apply_with_a_running_conversation_changes_nothing(tmp_path, 
                 with pytest.raises(ApiError) as invalid:
                     await runtime.apply(screen, draft, runtime.applied.revision)
                 assert invalid.value.status == 422
-            assert (runtime.applied, session.revision, lines(robot), runtime.store.load_runtime()[0]) == before
+            assert (runtime.applied, session.revision, lines(robot), runtime.store.load_runtime()) == before
             assert robot.drain() == []
 
     run(scenario)

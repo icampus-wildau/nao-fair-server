@@ -16,12 +16,7 @@ from pydantic import ValidationError
 from zuruf import ERROR_MESSAGES, Credentials, SessionEvent, ZurufProject, ZurufSession
 
 from nao_fair.catalog import SENSOR_IDS
-from nao_fair.compose import (
-    compose_project,
-    enabled_replacements,
-    project_credentials,
-    prompt_sections,
-)
+from nao_fair.compose import compose_project, project_credentials
 from nao_fair.conversation import (
     MICROPHONE_OFF,
     Conversation,
@@ -86,7 +81,7 @@ class Runtime:
         open_session: SessionOpener | None = None,
         prepare_project: Callable[[ZurufProject], ZurufProject] | None = None,
     ) -> None:
-        applied, active = store.load_runtime()
+        applied = store.load_runtime()
         if applied is None:
             raise RuntimeError("applied configuration is missing")
         self.store = store
@@ -106,17 +101,13 @@ class Runtime:
         # channel (vschroeter/Zuruf#494); Fair uses it to refuse a message mid-answer.
         self.conversation_state = "idle"
         self.applied = applied
-        self.active_setup_id = active
-        raw_snapshot = store.meta_get("prompt_snapshot")
+        # The content captured at the last language Apply; a fresh database captures it once.
         raw_content = store.meta_get("applied_content")
-        self.applied_content = (json.loads(raw_content) if raw_content is not None
-                                else self._content_snapshot(applied))
-        if raw_snapshot is None:
-            self.prompt_snapshot = prompt_sections(store, applied, "{robot_name}")
+        if raw_content is None:
+            self.applied_content = self._content_snapshot(applied)
+            store.save_runtime(applied, self.applied_content)
         else:
-            self.prompt_snapshot = json.loads(raw_snapshot)
-        if raw_snapshot is None or raw_content is None:
-            store.save_runtime(applied, active, self.prompt_snapshot, self.applied_content)
+            self.applied_content = json.loads(raw_content)
         self._generation = 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._link: Any = None
@@ -178,7 +169,6 @@ class Runtime:
             "connection": self.connection.model_dump(mode="json"),
             "zuruf_session": None if self.zuruf_session is None else dict(self.zuruf_session),
             "applied": self.applied.model_dump(mode="json"),
-            "active_setup_id": self.active_setup_id,
             "autostart_synced": self._autostart_synced,
             "known_robots": [dict(item) for item in self.known_robots],
             "bridge_ready": self._bridge_ready,
@@ -191,10 +181,7 @@ class Runtime:
 
     def applied_view(self) -> dict:
         with self.lock:
-            return {
-                "applied": self.applied.model_dump(mode="json"),
-                "active_setup_id": self.active_setup_id,
-            }
+            return self.applied_view_locked()
 
     async def connect(self, address: str) -> dict:
         address = address.strip()
@@ -440,10 +427,9 @@ class Runtime:
             updated = self.applied.model_copy(update={
                 "autostart_enabled": armed, "revision": self.applied.revision + 1,
             })
-            self.store.save_runtime(updated, self.active_setup_id, self.prompt_snapshot, self.applied_content)
+            self.store.save_runtime(updated)
             self.applied = updated
-            self.hub.emit("config.applied", applied=updated.model_dump(mode="json"),
-                          active_setup_id=self.active_setup_id)
+            self.hub.emit("config.applied", applied=updated.model_dump(mode="json"))
 
     def note_sensor_down(self, sensor_id: str) -> None:
         now = time.monotonic()
@@ -648,8 +634,6 @@ class Runtime:
         try:
             candidate = self._merge_draft(screen, draft)
             self._validate_references(candidate)
-            snapshot = (prompt_sections(self.store, candidate, "{robot_name}")
-                        if screen == "llm" else None)
             content = self._content_snapshot(candidate) if screen == "llm" else None
         except ValidationError as exc:
             raise ApiError(422, _validation_message(exc)) from exc
@@ -663,7 +647,7 @@ class Runtime:
                 candidate.revision = self.applied.revision + 1
             if screen == "interactions":
                 return await self._apply_interactions(candidate)
-            return await self._apply_conversation(screen, candidate, snapshot, content)
+            return await self._apply_conversation(screen, candidate, content)
 
     async def _apply_interactions(self, candidate: Applied) -> dict:
         """Mappings, dialogs and Armed: the conversation, its history and state stay."""
@@ -681,7 +665,7 @@ class Runtime:
         return view
 
     async def _apply_conversation(
-        self, screen: str, candidate: Applied, snapshot: list[str] | None, content: dict[str, str] | None
+        self, screen: str, candidate: Applied, content: dict[str, str] | None
     ) -> dict:
         """A robot or language Apply (vschroeter/Zuruf#487, decision #478).
 
@@ -714,7 +698,7 @@ class Runtime:
         else:
             conversation = None
         with self.lock:
-            self._commit_applied_locked(candidate, snapshot, content)
+            self._commit_applied_locked(candidate, content)
             # The session forgot the conversation (`history_cleared` to the windows).
             self.conversation_state = "idle"
             view = self.applied_view_locked()
@@ -726,19 +710,13 @@ class Runtime:
         await self.stop_browser_test("Konfiguration übernommen. Den Mikrofontest erneut starten.")
         return view
 
-    def _commit_applied_locked(
-        self, candidate: Applied, snapshot: list[str] | None = None, content: dict[str, str] | None = None
-    ) -> None:
+    def _commit_applied_locked(self, candidate: Applied, content: dict[str, str] | None = None) -> None:
+        """Store and publish ``candidate``; ``content`` is what a language Apply captured."""
         self.applied = candidate
-        if snapshot is not None:
-            self.prompt_snapshot = snapshot
+        if content is not None:
             self.applied_content = content
-        self.store.save_runtime(candidate, self.active_setup_id, self.prompt_snapshot, self.applied_content)
-        self.hub.emit(
-            "config.applied",
-            applied=candidate.model_dump(mode="json"),
-            active_setup_id=self.active_setup_id,
-        )
+        self.store.save_runtime(candidate, content)
+        self.hub.emit("config.applied", applied=candidate.model_dump(mode="json"))
 
     async def _push_autostart(self, link: Any, *, notice: bool) -> None:
         if link is None or not hasattr(link, "sync_autostart"):
@@ -786,10 +764,7 @@ class Runtime:
             await test.close(reason)
 
     def applied_view_locked(self) -> dict:
-        return {
-            "applied": self.applied.model_dump(mode="json"),
-            "active_setup_id": self.active_setup_id,
-        }
+        return {"applied": self.applied.model_dump(mode="json")}
 
     def _merge_draft(self, screen: str, draft: dict) -> Applied:
         data = self.applied.model_dump()
@@ -878,7 +853,7 @@ class Runtime:
 
         async def run() -> None:
             if self._link_or_none() is None:
-                raise ApiError(409, "Die Gesprächspipeline ist nicht verfügbar.")
+                raise ApiError(409, _NO_CONVERSATION)
             conversation = await self._current_conversation()
             if conversation is None:
                 raise ApiError(409, _NO_CONVERSATION)
@@ -1240,15 +1215,6 @@ class Runtime:
             return
         future = asyncio.run_coroutine_threadsafe(coro, loop)
         future.result(timeout=10)
-
-    def sections_for(self, applied: Applied, robot_name: str) -> list[str]:
-        del applied
-        name = robot_name.strip() or "NAO"
-        with self.lock:
-            return [section.replace("{robot_name}", name) for section in self.prompt_snapshot]
-
-    def replacement_pairs(self, applied: Applied) -> list[tuple[str, str]]:
-        return enabled_replacements(applied)
 
     def project(self, robot_name: str | None = None) -> ZurufProject:
         """The conversation's Zuruf project from the applied snapshot, for robot and browser.

@@ -5,6 +5,71 @@ in [the glossary](../GLOSSARY.md); reasons belong in [ADRs](adr/README.md).
 Payload fields and validation ranges are defined by `nao_fair/models.py` and
 `catalog.py`; HTTP and WebSocket routes are in `app.py`.
 
+## Architecture
+
+There is one conversation implementation: [Zuruf](https://github.com/vschroeter/Zuruf),
+embedded in this FastAPI process and used only through its public Python API
+(`zuruf`, pinned by commit in `pyproject.toml`). Pipecat comes only through Zuruf; Fair
+imports neither Pipecat nor Zuruf internals (`tests/test_boundaries.py`). The former
+booth pipeline, its browser PCM socket (`/api/browser-audio`), Fair's transcript store
+and relay, its second history timer, and presets/setups are gone (vschroeter/Zuruf#500).
+
+| Part | Fair | Zuruf |
+|---|---|---|
+| Content, scenarios, drafts, Apply, revisions | SQLite (`store.py`), `runtime.py` | — |
+| The conversation's settings | `compose.py`: packaged `zuruf.toml` plus a `ProjectOverlay` of the applied state | `ZurufProject`, its validation and `check()` |
+| The robot's conversation | `conversation.py` opens one session per robot connection | `ZurufSession`: activation gate, STT, turn end, answers, tools, follow-up, history, idle reset, spoken feedback |
+| The robot as a device | `robot/device.py` `Nao(ZurufDevice)`: bridge microphone, native TTS by sentence, eyes, four gesture `@action`s | device contract, sentence delivery, delivery timeout |
+| NAOqi, bridge socket, Standby, buttons, dialogs, phrases | `robot/live.py`, `robot/bridge_audio.py`, `dialog.py`, `touch.py` | `WebSocketAudioSource` (redial), `external_speech` for scripted lines |
+| Operator windows | Fair channel `/api/events` | `ZurufGateway` control/watch on `/api/zuruf`, read with `zuruf-client` |
+| Browser microphone test | `browser_test.py`: owner socket, isolated session, client secrets | `RemoteDevice(delivery="text")`, Realtime over WebRTC |
+| Diagnostics | `GET /api/system`, a per-turn timing line | `turn_finished` spans, `LogFilter` |
+
+The rules below say what an operator sees; the [operator channels](#operator-channels)
+say which socket carries what.
+
+### Conversation behavior at a glance
+
+- **Manual activation.** A robot conversation starts only on an operator action: the
+  start button, a typed message, or a bound sensor (tap, double tap, long press). There
+  is no wakeword and no barge-in (the robot's own voice would trigger them); while the
+  robot speaks, a voice interruption is not possible, only stop, stop speech or a
+  dialog action. After an answer the follow-up window listens once more without a new
+  activation (`follow_up_delay_seconds` after the last sentence).
+- **Stop phrases and name aliases.** Zuruf's spoken stop command (the stop words of its
+  German phrase pack, e.g. "NAO stopp") works while the robot listens; it ends the turn and clears the history
+  (`stop_clears_history`). The command matcher accepts the robot's name and the aliases
+  `NAO`, `Nau` and `Now` (minus the robot's own name). Aliases match commands only;
+  transcripts and the visible lines keep what the visitor said.
+- **Retention.** The visible conversation is Zuruf's history of the robot's session,
+  nothing else. It is cleared by a robot or language Apply, stop-and-clear, a spoken
+  stop, the idle reset (`history_reset_seconds` without a turn), a disconnect or robot
+  switch, and a server restart. Ordinary stop, stop speech, interaction Apply, the
+  volume and speed sliders and a dialog reset keep it. A window that reloads or rejoins
+  gets what Zuruf still retains (`ready.snapshot`). Interim transcripts and
+  transcription-only lines (model off) are shown live and are not retained. The browser
+  test has its own history, which ends with the test.
+- **Default feedback.** Failed turns (no speech, a lost STT connection, a model error,
+  a timeout) get Zuruf's default spoken feedback through the robot's own voice, once per
+  cooldown (10 s); the operator sees `action.failed` `conversation`. The robot's own
+  speech failures (`device_error`) and delivery timeouts stay silent. Fair adds no
+  phrases of its own.
+
+### Remaining limits
+
+- No physical NAO and no live cloud have run this build yet; hardware timings (voice
+  tail, `stopAll` to silence, characters per second) are listed under
+  [Answer speech](#answer-speech) and wait for #503.
+- No acoustic echo reference: the robot cannot be interrupted by voice; manual
+  activation and the follow-up delay keep its own voice out of the microphone.
+- The operator channel has no token and no login; it trusts loopback and the app's
+  origin. The browser test admits only `localhost` and IP-address origins.
+- The browser test's Realtime gateway admits the Realtime device under Zuruf's
+  `device` role name (Zuruf d6ee334f requires it for `/v1/realtime`); nothing uses
+  Zuruf's own-protocol device clients (vschroeter/Zuruf#434).
+- Direct audio changes carry no revision (last write wins); the robot language
+  select offers de and en.
+
 ## Configuration and scenarios
 
 - The browser holds drafts. With a robot connected, **Speichern und übertragen**
@@ -19,11 +84,11 @@ Payload fields and validation ranges are defined by `nao_fair/models.py` and
   updating a scenario stores those drafts. Neither operation applies them.
   The selected scenario can differ from both the draft and the applied state.
 - Saving content changes the library. Applying the language draft captures the
-  selected wording; later library edits do not silently retune the pipeline.
+  selected wording; later library edits do not silently retune the conversation.
 - The prompt order is personality, system prompt, selected knowledge in order,
-  then local context. HTML comments are stripped and `{robot_name}` is filled
-  at runtime. A separate injector adds the clock. TTS replacements and STT
-  vocabulary are processing inputs, not prompt sections.
+  then local context. HTML comments are stripped and `{robot_name}` becomes Zuruf's
+  `{assistant_name}`, which Zuruf fills. Zuruf's clock provider adds the time. TTS
+  replacements and STT vocabulary are processing inputs, not prompt sections.
 
 | Operation | Runtime effect |
 |---|---|
@@ -48,7 +113,7 @@ One table, `catalog.TIMING_RANGES`, with `GLADIA_REGIONS` and `LANGUAGE_PATTERN`
 defines the limits for the server models, scenario save, Apply and the Studio. The
 server publishes them with `/api/robot/capabilities` (`timing_ranges`,
 `gladia_regions`, `language_pattern`); the Studio takes its input limits and
-checks from there. They lie inside what Zuruf (pinned commit 4ce121b5) accepts, so a
+checks from there. They lie inside what the pinned Zuruf commit accepts, so a
 valid applied configuration never fails when it is later mapped to a Zuruf overlay.
 Nothing is clamped: an invalid value is a HTTP 422 whose message names the field
 and the range, returned before any applied state, session or stored row changes.
@@ -104,12 +169,13 @@ microphone and the pronunciation rules (`compose.pronunciation`) stay with Fair 
 the robot's own speech. Operator secrets win over environment values and reach the
 session only as `Credentials`, never in the overlay.
 
-Old preset/setup tables and `active_setup_id` remain for compatibility. Existing
-setups are migrated to scenarios by `store.py`/`scenarios.py`; current CRUD is
-`/api/scenarios`. There is no setup-activation route.
+Scenarios (`/api/scenarios`) are the only stored combinations. Presets, setups,
+`active_setup_id` and the stored prompt snapshot are gone without a migration: a
+database that still has their tables or keys starts and keeps them untouched, and
+nothing reads them (vschroeter/Zuruf#500).
 
 Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
-`test_mvp_validation.py`, `test_prompt_snapshot.py`, `test_operator_ux.py`.
+`test_mvp_validation.py`, `test_applied_content.py`, `test_operator_ux.py`.
 
 ## Connection, conversation, and transcript
 
@@ -329,8 +395,7 @@ ALTextToSpeech (vschroeter/Zuruf#490, decision #479).
   sounded; the session's delivery (`delivery_completed`, then the follow-up window of a
   voice turn) comes only after the last sentence ended. Not `chunks()`: a chunk can hold
   5 sentences or 400 characters, and a cut would count it as heard as a whole.
-- **Pronunciation.** `nao_fair/speech_text.py` (`NaoSpeechText`, taken over from the
-  booth) turns typographic dashes, quotes and the ellipsis plain and applies the
+- **Pronunciation.** `nao_fair/speech_text.py` (`NaoSpeechText`) turns typographic dashes, quotes and the ellipsis plain and applies the
   enabled pronunciation rules (`compose.pronunciation`) in one pass: whole words,
   case-sensitive, longest source first, literal replacement, never applied to its own
   output. The link applies it once, to the copy it posts: answer sentences
@@ -528,13 +593,13 @@ Sources: `robot/autostart.py`, `robot/live.py`, autostart `contract.py`, `engine
   can be `null`; composition skips it and reference validation checks it only
   when selected. System prompt and personality remain required.
 - `seed.py` initializes once, using the prompt and settings constants of
-  `defaults.py`; it does not import the booth. Existing databases retain their content and
-  applied state; changing defaults only affects new databases. There is no server
-  `config.toml`, prompt-file loading, or `NAO_FAIR_CONFIG`/`NAO_FAIR_PROMPTS` override.
-  Use the operator UI/API for persisted configuration; process settings remain
-  in `settings.py`.
-- The separate standalone Pipecat app still reads its own config and prompt files
-  on each start. Those files do not configure the Fair server.
+  `defaults.py`. Existing databases retain their content and applied state, and
+  starting the server writes nothing to them (no migration; tables and keys of earlier
+  versions stay unread); changing defaults only affects new databases. A database whose
+  applied state uses older field names or ranges does not load and is recreated. There
+  is no server `config.toml`, prompt-file loading, `.env` loading, or
+  `NAO_FAIR_CONFIG`/`NAO_FAIR_PROMPTS` override. Use the operator UI/API for persisted
+  configuration; process settings remain in `settings.py`.
 - Operator cloud keys live in a separate server file. Operator values override
   environment values; deleting one restores environment fallback. Blank writes
   retain stored values. APIs return status only (`missing`, `environment`,
@@ -544,4 +609,21 @@ Sources: `robot/autostart.py`, `robot/live.py`, autostart `contract.py`, `engine
   [Docker ADR](https://github.com/icampus-wildau/nao-fair/blob/main/docs/adr/0002-production-docker-host-network.md).
 
 Sources: `seed.py`, `defaults.py`, `settings.py`, `secrets.py`;
-tests in `test_defaults.py`, `test_config_secrets_seed.py`, `test_prompt_snapshot.py`.
+tests in `test_defaults.py`, `test_config_secrets_seed.py`, `test_applied_content.py`.
+
+## Diagnostics
+
+- `GET /api/system` (System page) reports NAOqi, the microphone bridge, autostart and
+  the two keys. The bridge row reads the session's bridge source: `ready` while its
+  socket is up, `waiting` otherwise, with the bridge version and the count of dropped
+  audio chunks once the bridge reported them. `probe=true` also checks the ports.
+  `api_version` is 3; the app asks for a restart of an older server.
+- Every turn of the robot's session logs one line on `nao_fair.conversation`:
+  `Turn <id> timings in ms: llm=… playback=… stt=…`, summed per component from the spans
+  of Zuruf's `turn_finished` event. It carries no transcript or answer text.
+- `nao-fair` logs Fair at info and everything else at warning through Zuruf's
+  `LogFilter`, which masks the loaded keys. Zuruf's own info and debug records can carry
+  visitor content and stay off.
+
+Sources: `operator_state.py`, `conversation.py` (`turn_timings`), `main.py`; tests in
+`test_pipeline_lifecycle.py`, `test_operator_ux.py`.

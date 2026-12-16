@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from zuruf import ZurufProject
 
 from nao_fair.app import create_app
 from nao_fair.models import LlmDraft
@@ -22,6 +23,15 @@ from nao_fair.test_server import play_turn, wait_until
 
 ROBOT_ADDRESS = "192.0.2.10"
 ROBOT_NAME = "Milo"
+
+
+def instruction_sections(project: ZurufProject) -> list[str]:
+    """The composed instruction in its order: personality, system prompt, then every
+    always-included document (knowledge, local context), the name filled in."""
+    prompt = project.prompt
+    texts = [prompt.personality, prompt.system_prompt]
+    texts += [entry.text for entry in project.knowledge.entries()]
+    return [text.replace("{assistant_name}", project.assistant_name) for text in texts if text]
 
 KNOWLEDGE = {
     "Studiengänge": "Telematik und Informatik werden in Wildau angeboten.",

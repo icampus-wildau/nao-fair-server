@@ -17,6 +17,7 @@ from baseline_support import (
     LOCAL_CONTEXT,
     ROBOT_ADDRESS,
     ScriptedRobot,
+    instruction_sections,
     record_events,
 )
 from session_support import RELAY, lines
@@ -26,12 +27,16 @@ def _types(events: list[dict]) -> list[str]:
     return [event["type"] for event in events]
 
 
+def _sections(baseline) -> list[str]:
+    return instruction_sections(baseline.runtime.project("Milo"))
+
+
 # --- Scenario content -------------------------------------------------------
 
 
 def test_baseline_applied_scenario_composes_in_order(baseline):
     """B1 / A4. RETAINED: personality, system prompt, knowledge in order, then local context."""
-    sections = baseline.runtime.sections_for(baseline.runtime.applied, "Milo")
+    sections = _sections(baseline)
     assert len(sections) == 6
     assert sections[2:5] == [
         "Telematik und Informatik werden in Wildau angeboten.",
@@ -49,19 +54,19 @@ def test_baseline_local_context_is_optional(baseline):
     revision = baseline.applied()["revision"]
     response = baseline.apply("llm", baseline.llm_draft(local_context_id=None), revision)
     assert response.status_code == 200
-    sections = baseline.runtime.sections_for(baseline.runtime.applied, "Milo")
+    sections = _sections(baseline)
     assert len(sections) == 5
     assert LOCAL_CONTEXT not in sections
 
 
 def test_baseline_library_edit_leaves_the_applied_scenario_alone(baseline):
     """B1. RETAINED: library edits do not change the applied snapshot until the next Apply."""
-    before = baseline.runtime.sections_for(baseline.runtime.applied, "Milo")
+    before = _sections(baseline)
     item = baseline.knowledge_ids[0]
     assert baseline.client.put(f"/api/content/{item}", json={"name": "Studiengänge", "markdown": "Neu."}).status_code == 200
-    assert baseline.runtime.sections_for(baseline.runtime.applied, "Milo") == before
+    assert _sections(baseline) == before
     assert baseline.apply("llm", baseline.llm_draft()).status_code == 200
-    assert "Neu." in baseline.runtime.sections_for(baseline.runtime.applied, "Milo")
+    assert "Neu." in _sections(baseline)
 
 
 def test_baseline_second_draft_loads_without_applying(baseline):

@@ -439,25 +439,6 @@ class ContentUpdate(ApiModel):
     markdown: str
 
 
-class PresetWrite(ApiModel):
-    kind: str = Field(min_length=1)
-    name: str = Field(min_length=1)
-    description: str = ""
-    payload: dict
-
-
-class PresetUpdate(ApiModel):
-    name: str = Field(min_length=1)
-    description: str = ""
-    payload: dict
-
-
-class SetupWrite(ApiModel):
-    name: str = Field(min_length=1)
-    description: str = ""
-    preset_ids: dict[str, str]
-
-
 class ScenarioWrite(LlmDraft):
     name: str = Field(min_length=1)
     description: str = ""
@@ -470,6 +451,3 @@ class ScenarioWrite(LlmDraft):
     def dialogs_belong(self) -> ScenarioWrite:
         check_dialogs(self.dialogs, self.active_dialog_id)
         return self
-
-
-ROBOT_FIELDS = tuple(RobotDraft.model_fields)

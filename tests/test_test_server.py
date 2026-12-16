@@ -15,6 +15,7 @@ from operator_support import Window, refused_status, serving
 from session_support import RELAY, lines, run, until
 
 from nao_fair.operator_gateway import CLOSE_SESSION_ENDED
+from nao_fair.test_driver import FakeLink
 from nao_fair.test_server import create_test_app
 
 CONNECT = {"type": "picture", "connection": {"state": "connected", "address": "192.0.2.10"}}
@@ -68,5 +69,23 @@ def test_the_test_backend_serves_a_real_session_to_operator_windows(tmp_path, mo
         finally:
             runtime.hub.unsubscribe(hub)
             await runtime.shutdown()
+
+    run(scenario)
+
+
+def test_the_stand_in_link_speaks_dialog_lines_like_the_robot_link():
+    """``Runtime`` passes ``current`` to ``speak_dialog_line``; the stand-in once lacked it,
+    so every dialog line in the Playwright backend failed with a TypeError (#500)."""
+
+    async def scenario():
+        link = FakeLink("NAO")
+        started = []
+
+        async def on_started() -> None:
+            started.append(True)
+
+        assert await link.speak_dialog_line("Hallo", "plain", None, on_started, current=lambda: True)
+        assert not await link.speak_dialog_line("Alt", "plain", None, on_started, current=lambda: False)
+        assert started == [True]
 
     run(scenario)

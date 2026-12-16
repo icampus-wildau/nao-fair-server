@@ -2,7 +2,8 @@
 
 Read the decision relevant to the change. Current rules are in
 [behavior](../behavior.md), definitions in [the glossary](../../GLOSSARY.md).
-The accepted decisions below remain in effect; ADR 0002 is historical.
+The accepted decisions below remain in effect; ADR 0002 is historical (presets and
+setups were removed with ADR 0014).
 
 | ADR | Decision |
 |---|---|
@@ -19,6 +20,7 @@ The accepted decisions below remain in effect; ADR 0002 is historical.
 | [0011](0011-dialog-reset-and-next-line-yield.md) | Next-line yield is per gesture; reset preserves conversation |
 | [0012](0012-robot-armed-state.md) | The robot owns Armed between connections |
 | [0013](0013-connection-without-microphone-bridge.md) | Connect independently of microphone availability |
+| [0014](0014-one-embedded-zuruf-conversation.md) | One embedded Zuruf conversation; no booth pipeline, transcript store or presets |
 
 ADR 0013 previously shared number 0011 with dialog reset. It was renumbered
 during consolidation; existing unique ids were retained.

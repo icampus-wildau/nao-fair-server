@@ -1,10 +1,12 @@
+"""The NAO's face LEDs as conversation colors; ``robot.device.Nao`` picks the effect."""
+
 from __future__ import annotations
 
 from naoqi_control.leds import Leds
 
 
 class Eyes:
-    """Face-LED colors for this conversation. The control library only fades."""
+    """Face-LED colors for the conversation states. The control library only fades."""
 
     def __init__(self, leds: Leds):
         self._leds = leds

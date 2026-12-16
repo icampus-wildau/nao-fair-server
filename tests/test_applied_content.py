@@ -1,8 +1,19 @@
+"""The content captured at a language Apply is what the composed project says.
+
+Library edits change nothing until the next language Apply, survive restarts, and a
+robot Apply keeps the captured content (vschroeter/Zuruf#477, #485).
+"""
+
 from fastapi.testclient import TestClient
 from zuruf import Credentials
 
+from baseline_support import instruction_sections
 from nao_fair.app import create_app
 from nao_fair.models import LlmDraft, RobotDraft
+
+
+def sections(runtime) -> list[str]:
+    return instruction_sections(runtime.project("Milo"))
 
 
 def test_content_edits_take_effect_only_after_llm_apply_and_survive_restart(tmp_path):
@@ -12,36 +23,36 @@ def test_content_edits_take_effect_only_after_llm_apply_and_survive_restart(tmp_
         runtime = app.state.runtime
         applied = client.get("/api/config/applied").json()["applied"]
         prompt_id = applied["system_prompt_id"]
-        original = runtime.sections_for(runtime.applied, "Milo")
+        original = sections(runtime)
         original_project = runtime.project("Milo")
         original_markdown = client.get("/api/config/applied-content").json()["items"][prompt_id]
         response = client.put(f"/api/content/{prompt_id}", json={"name": "Test", "markdown": "Neuer Text für {robot_name}"})
         assert response.status_code == 200
-        assert runtime.sections_for(runtime.applied, "Milo") == original
+        assert sections(runtime) == original
         assert runtime.project("Milo") == original_project
         assert client.get("/api/config/applied-content").json()["items"][prompt_id] == original_markdown
 
         robot = {key: applied[key] for key in RobotDraft.model_fields}
         result = client.post("/api/config/apply", json={"screen": "robot", "draft": robot, "expected_revision": applied["revision"]})
         assert result.status_code == 200
-        assert runtime.sections_for(runtime.applied, "Milo") == original
+        assert sections(runtime) == original
         assert runtime.project("Milo") == original_project
         applied = result.json()["applied"]
 
     app = create_app(**options)
     with TestClient(app) as client:
         runtime = app.state.runtime
-        assert runtime.sections_for(runtime.applied, "Milo") == original
+        assert sections(runtime) == original
         draft = {key: applied[key] for key in LlmDraft.model_fields}
         result = client.post("/api/config/apply", json={"screen": "llm", "draft": draft, "expected_revision": applied["revision"]})
         assert result.status_code == 200
-        assert "Neuer Text für Milo" in runtime.sections_for(runtime.applied, "Milo")
+        assert "Neuer Text für Milo" in sections(runtime)
         assert runtime.project("Milo").prompt.system_prompt == "Neuer Text für {assistant_name}"
         assert client.get("/api/config/applied-content").json()["items"][prompt_id] == "Neuer Text für {robot_name}"
 
     app = create_app(**options)
     with TestClient(app):
-        assert "Neuer Text für Milo" in app.state.runtime.sections_for(app.state.runtime.applied, "Milo")
+        assert "Neuer Text für Milo" in sections(app.state.runtime)
         assert app.state.runtime.project("Milo").prompt.system_prompt == "Neuer Text für {assistant_name}"
 
 
@@ -59,13 +70,13 @@ def test_scenario_keeps_the_content_id_and_apply_reads_the_latest_wording(tmp_pa
         applied_now = client.post("/api/config/apply", json={"screen": "llm", "draft": draft, "expected_revision": applied["revision"]})
         assert applied_now.status_code == 200
         runtime = app.state.runtime
-        assert "Freundlich" in runtime.sections_for(runtime.applied, "Milo")
+        assert "Freundlich" in sections(runtime)
         client.put(f"/api/content/{content['id']}", json={"name": "Messe", "markdown": "Sachlich"})
-        assert "Freundlich" in runtime.sections_for(runtime.applied, "Milo")
+        assert "Freundlich" in sections(runtime)
         assert saved.json()["personality_id"] == content["id"]
         again = client.post("/api/config/apply", json={"screen": "llm", "draft": draft, "expected_revision": applied_now.json()["applied"]["revision"]})
         assert again.status_code == 200
-        assert "Sachlich" in runtime.sections_for(runtime.applied, "Milo")
+        assert "Sachlich" in sections(runtime)
         assert client.get("/api/robot/status").json()["state"] == "disconnected"
 
 
