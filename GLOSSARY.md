@@ -161,22 +161,42 @@ The choice to treat a dialog as a loop; labeled Am Ende von vorn.
 _Avoid_: Repeat, cycle
 
 **Idle reset**:
-The inactivity period after which the active dialog forgets its playback position.
+The inactivity period after which the active dialog forgets its playback position. For the conversation, Zuruf's `history_reset_seconds` forgets the history the same way; Fair runs no timer of its own.
 _Avoid_: Context reset, listening timeout
 
 ## Conversation and audio
 
 **Conversation**:
-The visitor’s exchange with the language pipeline, distinct from scripted dialog playback and fixed phrases.
-_Avoid_: Pipeline, audio pipeline
+The visitor’s exchange with the robot's embedded Zuruf session, distinct from scripted dialog playback and fixed phrases. There is one per robot connection; the browser microphone test runs its own.
+_Avoid_: Pipeline, audio pipeline, booth
+
+**Robot session**:
+The one Zuruf session of a robot connection, opened after the NAOqi link and closed before it; the operator channel serves it.
+_Avoid_: Pipeline, conversation manager
 
 **Conversation state**:
-One of the four backend-reported phases: Idle, Listening, Thinking, or Speaking.
+One of the four phases of the session's display state: Idle, Listening, Thinking, or Speaking.
 _Avoid_: Screen mode
 
+**Manual activation**:
+A voice turn starts only on an operator action (start button, bound sensor) or as the follow-up after an answer; no wakeword, no barge-in.
+_Avoid_: Wake word, push-to-talk
+
+**Follow-up window**:
+Zuruf's listening once more after an answer, without a new activation.
+_Avoid_: Auto restart, second turn
+
+**Name alias**:
+A spelling of the robot's name that speech recognition produces (NAO, Nau, Now); it matches voice commands only and never changes a transcript.
+_Avoid_: Replacement, pronunciation rule
+
+**Default feedback**:
+Zuruf's built-in spoken message for a failed turn, said once per cooldown through the robot's voice.
+_Avoid_: Error phrase, fixed phrase
+
 **Conversation context**:
-The exchange retained by the model for the current conversation.
-_Avoid_: Transcript, history
+The exchange retained by the model for the current conversation. It is the same history the transcript shows.
+_Avoid_: Transcript store, second history
 
 **Transcript**:
 The lines of Zuruf's history that the operator windows show: finished visitor turns, the robot's answers, and its scripted lines (fixed phrases, dialog lines, reset announcements) with their source. Fair keeps no copy of its own.

@@ -146,7 +146,7 @@ class LiveLink:
     ) -> LiveLink:
         try:
             from naoqi_control import QI_CONNECT_TIMEOUT_SECS, NaoController
-            from nao_fair.booth.nao.eyes import attach_eyes
+            from nao_fair.robot.eyes import attach_eyes
         except Exception as exc:
             raise ConnectionError("NAOqi control is not available") from exc
 

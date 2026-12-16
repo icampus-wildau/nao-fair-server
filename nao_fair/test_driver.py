@@ -104,8 +104,13 @@ class FakeLink:
     async def speak_announcement(self, text: str) -> None:
         return None
 
-    async def speak_dialog_line(self, text: str, delivery: str, motion: str | None, started: Any) -> None:
+    async def speak_dialog_line(
+        self, text: str, delivery: str, motion: str | None, started: Any, current: Any = None
+    ) -> bool:
+        if current is not None and not current():
+            return False
         await started()
+        return True
 
     async def stop_speech(self) -> None:
         return None

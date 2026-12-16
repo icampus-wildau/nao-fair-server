@@ -52,7 +52,7 @@ def test_event_stream_picture_then_live_reports(tmp_path) -> None:
             }
             # The display state and the lines come from the operator channel only (#494).
             assert "conversation_state" not in picture and "transcript" not in picture
-            assert picture["active_setup_id"] is None
+            assert "active_setup_id" not in picture  # retired with presets and setups (#500)
             assert "battery" not in picture
             assert "battery" not in picture["connection"]
             assert picture["known_robots"] == []

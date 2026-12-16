@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from zuruf import (
@@ -20,6 +20,7 @@ from zuruf import (
     DisplayState,
     SessionEvent,
     State,
+    TurnSpan,
     ZurufDevice,
     ZurufProject,
     ZurufSession,
@@ -68,10 +69,33 @@ EVENT_KINDS = (
     "external_speech_ended",
     "command",
     "configuration_applied",
+    "turn_finished",
 )
 """The kinds Fair follows; audio and level meters stay out of the queue."""
 
 CLOSE_TIMEOUT_SECS = 10.0
+
+
+def turn_timings(spans: Iterable[TurnSpan] | None) -> dict[str, float]:
+    """Milliseconds per component of one turn (``stt``, ``llm``, ``playback`` ...).
+
+    Summed from the spans of Zuruf's ``turn_finished`` event; instants count nothing. Only
+    names and durations: a span's ``attrs`` hold the transcript and sentences, which stay
+    out of Fair's log.
+    """
+    totals: dict[str, float] = {}
+    for span in spans or ():
+        duration = span.duration_ms
+        if duration is not None:
+            totals[span.component] = totals.get(span.component, 0.0) + duration
+    return totals
+
+
+def _log_timings(event: SessionEvent) -> None:
+    totals = turn_timings(event.spans)
+    if totals:
+        summary = " ".join(f"{name}={round(ms)}" for name, ms in sorted(totals.items()))
+        logger.info("Turn %s timings in ms: %s", event.turn_id, summary)
 
 
 async def open_zuruf_session(
@@ -131,6 +155,8 @@ class Conversation:
             while True:
                 event = await queue.get()
                 try:
+                    if event.kind == "turn_finished":
+                        _log_timings(event)
                     self._on_event(self, event)
                 except Exception:
                     logger.exception("Could not handle the session event %s", event.kind)

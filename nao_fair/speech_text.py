@@ -1,11 +1,10 @@
 """The text the NAO's own TTS says: plain typography and the operator's pronunciation rules.
 
-Extracted from the booth's ``_normalize_tts`` (vschroeter/Zuruf#490) so the robot's
-speech no longer depends on ``booth/`` (F1 deletes it) or on its module-global rules.
-The rules stay with Fair, out of the Zuruf project (owner decision on #490: no
-``[services.tts] replacements``); ``compose.pronunciation(applied)`` gives them and the
-link applies them to every line the robot speaks: answer sentences, spoken feedback,
-fixed phrases and dialog lines.
+The rules are per robot link, not module-global (vschroeter/Zuruf#490). They stay with
+Fair, out of the Zuruf project (owner decision on #490: no ``[services.tts]
+replacements``); ``compose.pronunciation(applied)`` gives them and the link applies them
+to every line the robot speaks: answer sentences, spoken feedback, fixed phrases and
+dialog lines.
 
 Only the spoken copy changes. Transcripts, the session's history and the lines the
 operator sees keep the text as generated or typed; ``apply`` returns a new string.
@@ -26,7 +25,7 @@ TYPOGRAPHY = {
     "’": "'",
     "…": "...",
 }
-"""Characters ALTextToSpeech reads badly or aloud, and their plain form (as in the booth)."""
+"""Characters ALTextToSpeech reads badly or aloud, and their plain form."""
 
 _TYPOGRAPHY = re.compile("|".join(map(re.escape, TYPOGRAPHY)))
 

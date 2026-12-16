@@ -63,7 +63,7 @@ Fate: **keep** stays as is; **replace** is changed by the named ticket.
 |---|---|---|
 | S `applied_scenario_composes_in_order` | B1, A4 | keep order; B1 moves composition to an overlay, section count may change |
 | S `local_context_is_optional` | B1, A4 | keep |
-| S `library_edit_leaves_the_applied_scenario_alone` | B1 | keep; reads `runtime.sections_for` today, replace that accessor with the in-memory project |
+| S `library_edit_leaves_the_applied_scenario_alone` | B1 | keep; since F1 it reads the in-memory project (`instruction_sections`), not `runtime.sections_for` |
 | S `second_draft_loads_without_applying` | B1, D3 | keep |
 | S `disabled_binding_keeps_its_action` | A4, C2 | keep; schema may change shape |
 | S `dialog_keeps_planning_lines_unspoken` | B3, C5 | keep the planning-line rule; the dialog-test call changes with C5 |
@@ -94,7 +94,7 @@ Existing tests that already cover retained workflows and are not duplicated:
 
 | Existing test file | Owner |
 |---|---|
-| `test_prompt_snapshot.py`, `test_operator_ux.py` | B1, A4 |
+| `test_applied_content.py` (was `test_prompt_snapshot.py` until F1), `test_operator_ux.py` | B1, A4 |
 | `test_apply_stop_modes.py`, `test_manual_message.py`, `test_mvp_validation.py` | B3: Apply over the four states, failed and stale Apply, keep/forget table, stop and follow-up, typed turns, service modes |
 | `test_pending_connection.py`, `test_disconnect.py`, `test_known_robots.py`, `test_naoqi_connect_retry.py` | B2, C1 |
 | `test_pipeline_lifecycle.py` | B2 replaced it: the robot's Zuruf session lifecycle (fake services, fake bridge, fake NAOqi) |
@@ -110,9 +110,9 @@ Existing tests that already cover retained workflows and are not duplicated:
 
 - Everything tagged **replace** above.
 - Any use of `runtime.transcript`, `picture.transcript`, `transcript.replaced` and `transcript.message` as the source of visible lines (B2, D2).
-- `runtime.sections_for` and `prompt_snapshot` as the way to read the applied scenario (B1).
+- `runtime.sections_for` and `prompt_snapshot` as the way to read the applied scenario (B1): removed in F1; tests read the composed project.
 - `TestDriver` as the robot seam: done in D2, the driver's `FakeLink` brings a text-only Zuruf device and the scripted exchange runs as session turns.
-- Pipecat-specific tests (`test_browser_pipeline.py`) are deleted with the booth in F1; they are not part of this baseline. B2 rewrote `test_pipeline_lifecycle.py` for the robot's Zuruf session.
+- Pipecat-specific tests (`test_browser_pipeline.py`) were deleted with the booth in F1; they are not part of this baseline. B2 rewrote `test_pipeline_lifecycle.py` for the robot's Zuruf session.
 
 ## Known gaps
 

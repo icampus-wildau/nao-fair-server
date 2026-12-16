@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -215,8 +216,9 @@ def test_calls_need_the_current_tests_unexpired_secret_from_an_allowed_page(fair
         assert rebound.status_code == 403
         # A valid secret passes the checks and reaches the offer (this one is no SDP).
         assert call(fair.client, secret, Origin=BASE).status_code == 400
-        clock = SimpleNamespace(time=lambda: 10**10)
-        monkeypatch.setattr("zuruf.server.realtime.client_secrets.time", clock)
+        # Two minutes later the 60 s secret has expired (wall clock only, no Zuruf internals).
+        now = time.time
+        monkeypatch.setattr(time, "time", lambda: now() + 120)
         expired = call(fair.client, secret)
         assert expired.status_code == 401 and no_keys(expired.text, secret)
         monkeypatch.undo()
@@ -297,6 +299,11 @@ app = create_app(db_path=Path({str(tmp_path / 'db')!r}), secrets_path=Path({str(
 with TestClient(app, base_url="http://127.0.0.1") as client:
     with client.websocket_connect({SOCKET!r}) as ws:
         assert ws.receive_json()["type"] == "error"  # no keys here; the route itself loads
+    # A fresh database, no robot: the operator API answers and reports no conversation.
+    assert client.get("/api/config/applied").json()["applied"]["revision"] == 1
+    report = client.get("/api/system").json()
+    assert report["checks"]["nao"]["state"] == "disconnected" and not report["conversation_ready"]
+    assert client.post("/api/conversation/start").status_code == 409
 import nao_fair.browser_test
 assert not any(name.startswith("nao_fair.robot") for name in sys.modules), sorted(sys.modules)
 """

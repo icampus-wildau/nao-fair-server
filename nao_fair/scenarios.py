@@ -1,14 +1,10 @@
-"""Scenario documents and the one-time read of legacy preset setups."""
+"""Scenario documents: a language draft plus the interactions, stored as one document."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from pydantic import ValidationError
-
 from nao_fair.models import InteractionsDraft, LlmDraft
-
-SCENARIO_FIELDS = tuple(LlmDraft.model_fields) + ("triggers", "dialogs", "active_dialog_id", "autostart_enabled")
 
 
 def combination(payload: dict) -> dict:
@@ -45,85 +41,6 @@ def replace_content_id(document: dict, item_id: str, replacement_id: str) -> dic
     if isinstance(updated.get("knowledge_ids"), list):
         updated["knowledge_ids"] = list(dict.fromkeys(replacement_id if value == item_id else value for value in updated["knowledge_ids"]))
     return updated
-
-
-def legacy_scenario_document(setup: dict, presets: dict[str, dict], applied: dict) -> dict | None:
-    """Fold one old setup into a scenario, skipping its voice preset."""
-    data = {key: applied[key] for key in SCENARIO_FIELDS if key in applied}
-    preset_ids = setup.get("preset_ids")
-    if not isinstance(preset_ids, dict):
-        return None
-    for slot, preset_id in preset_ids.items():
-        if slot == "voice":
-            continue
-        preset = presets.get(str(preset_id))
-        if preset is None:
-            return None
-        try:
-            _apply_preset(data, str(slot), preset["payload"])
-        except ValueError:
-            return None
-    try:
-        return combination(data)
-    except (ValidationError, KeyError, ValueError):
-        return None
-
-
-def _apply_preset(data: dict, slot: str, payload: dict) -> None:
-    if not isinstance(payload, dict):
-        raise ValueError(f"{slot} payload must be an object")
-    if slot == "system_prompt":
-        data["system_prompt_id"] = _required_str(payload, "content_id")
-    elif slot == "knowledge_bundle":
-        ids = payload.get("content_ids")
-        if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
-            raise ValueError("knowledge bundle content_ids must be a list of strings")
-        data["knowledge_ids"] = list(ids)
-    elif slot == "local_context":
-        data["local_context_id"] = _required_str(payload, "content_id")
-    elif slot == "personality":
-        data["personality_id"] = _required_str(payload, "content_id")
-    elif slot == "llm":
-        for field in (
-            "llm_model",
-            "temperature",
-            "max_tokens",
-            "region",
-            "endpointing_seconds",
-            "max_utterance_seconds",
-            "audio_enhancer",
-            "language",
-        ):
-            if field not in payload:
-                raise ValueError(f"llm preset missing {field}")
-            data[field] = payload[field]
-    elif slot == "stt_vocabulary":
-        if "terms" not in payload:
-            raise ValueError("stt vocabulary preset missing terms")
-        data["stt_vocabulary"] = payload["terms"]
-    elif slot == "tts_replacements":
-        if "replacements" not in payload:
-            raise ValueError("tts replacements preset missing replacements")
-        data["tts_replacements"] = payload["replacements"]
-    elif slot == "interaction_mappings":
-        if "triggers" not in payload:
-            raise ValueError("interaction mappings preset missing triggers")
-        data["triggers"] = payload["triggers"]
-        if "dialogs" in payload:
-            data["dialogs"] = payload["dialogs"]
-        if "active_dialog_id" in payload:
-            data["active_dialog_id"] = payload["active_dialog_id"]
-        if "autostart_enabled" in payload:
-            data["autostart_enabled"] = payload["autostart_enabled"]
-    elif slot != "voice":
-        raise ValueError(f"unknown preset slot {slot}")
-
-
-def _required_str(payload: dict, key: str) -> str:
-    value = payload.get(key)
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"missing {key}")
-    return value
 
 
 def public_scenario(row: dict[str, Any]) -> dict[str, Any]:

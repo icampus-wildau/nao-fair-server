@@ -1,9 +1,15 @@
-import pytest
+import sqlite3
+
 from fastapi.testclient import TestClient
 from zuruf import Credentials
 
+from baseline_support import instruction_sections
 from nao_fair.app import create_app
 from nao_fair.models import LlmDraft
+
+
+def sections(runtime) -> list[str]:
+    return instruction_sections(runtime.project("Milo"))
 
 
 def test_first_start_uses_generic_defaults_and_empty_optional_content(tmp_path, monkeypatch):
@@ -25,16 +31,15 @@ def test_first_start_uses_generic_defaults_and_empty_optional_content(tmp_path, 
         assert applied.stt_vocabulary == []
         assert applied.dialogs == []
         assert applied.active_dialog_id is None
-        assert runtime.active_setup_id is None
         assert runtime.store.list_scenarios() == []
         assert {item["kind"] for item in runtime.store.list_content()} == {"system_prompt", "personality"}
         assert len(runtime.store.list_content()) == 2
         assert all(binding.action is None for trigger in applied.triggers.values()
                    for binding in (trigger.tap, trigger.double_tap, trigger.long_press))
-        sections = runtime.sections_for(applied, "Milo")
-        assert len(sections) == 2
-        assert "Milo" in sections[0]
-        assert "{robot_name}" not in "\n".join(sections)
+        composed = sections(runtime)
+        assert len(composed) == 2
+        assert "Milo" in composed[0]
+        assert "{robot_name}" not in "\n".join(composed)
         assert all(runtime.applied_content.values())
         project = runtime.project("Milo")
         keys = Credentials({"OPENAI_API_KEY": "test-openai", "GLADIA_API_KEY": "test-gladia"})
@@ -60,14 +65,14 @@ def test_empty_context_can_be_applied_and_saved_in_a_scenario(tmp_path):
             "screen": "llm", "draft": draft, "expected_revision": applied["revision"],
         })
         assert selected.status_code == 200
-        assert "Teststand" in app.state.runtime.sections_for(app.state.runtime.applied, "Milo")
+        assert "Teststand" in sections(app.state.runtime)
         draft["local_context_id"] = None
         cleared = client.post("/api/config/apply", json={
             "screen": "llm", "draft": draft,
             "expected_revision": selected.json()["applied"]["revision"],
         })
         assert cleared.status_code == 200
-        assert "Teststand" not in app.state.runtime.sections_for(app.state.runtime.applied, "Milo")
+        assert "Teststand" not in sections(app.state.runtime)
         assert context["id"] not in client.get("/api/config/applied-content").json()["items"]
         saved = client.post("/api/scenarios", json={
             **draft, "name": "Ohne Kontext", "triggers": applied["triggers"],
@@ -109,18 +114,42 @@ def test_restart_preserves_existing_content_settings_and_scenarios(tmp_path):
         assert restarted.applied.model_dump(mode="json") == before
         assert restarted.store.list_content() == content
         assert restarted.store.list_scenarios() == scenarios
-        assert "Eigene Regeln" in restarted.sections_for(restarted.applied, "Milo")
-        assert "Unser Stand" in restarted.sections_for(restarted.applied, "Milo")
+        assert "Eigene Regeln" in sections(restarted)
+        assert "Unser Stand" in sections(restarted)
     finally:
         restarted.store.close()
 
 
-def test_pipeline_fallback_has_no_location_or_file_dependency():
-    pytest.importorskip("pipecat")
-    from nao_fair.booth.processors.context_injector import NaoSystemInstruction
+def _rows(path) -> dict[str, list[tuple]]:
+    with sqlite3.connect(path) as conn:
+        tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
+        return {table: sorted(conn.execute(f"SELECT * FROM {table}").fetchall()) for table in tables}
 
-    text = NaoSystemInstruction("Milo").build_system_instruction()
-    assert "Milo" in text
-    assert "Zeitlicher Kontext" in text
-    assert "Showroom" not in text
-    assert "Vetschau" not in text
+
+def test_an_existing_database_is_started_without_being_rewritten(tmp_path):
+    """No migration (vschroeter/Zuruf#500): starting reads the database, it writes nothing.
+
+    Keys and tables of earlier versions (the prompt snapshot, setups) stay as they are.
+    """
+    options = {"db_path": tmp_path / "fair.sqlite", "secrets_path": tmp_path / "secrets.json"}
+    with TestClient(create_app(**options)):
+        pass
+    with sqlite3.connect(options["db_path"]) as conn:
+        conn.execute("INSERT INTO meta(key, value) VALUES('prompt_snapshot', '[\"alt\"]')")
+        conn.execute("CREATE TABLE setups (id TEXT PRIMARY KEY, name TEXT)")
+        conn.execute("INSERT INTO setups VALUES('s1', 'Alt')")
+    before = _rows(options["db_path"])
+
+    app = create_app(**options)
+    with TestClient(app) as client:
+        assert client.get("/api/config/applied").json().keys() == {"applied"}
+        assert client.get("/api/system").json()["api_version"] == 3
+    assert _rows(options["db_path"]) == before
+
+
+def test_a_fresh_database_has_only_the_current_tables(tmp_path):
+    with TestClient(create_app(db_path=tmp_path / "fair.sqlite", secrets_path=tmp_path / "secrets.json")):
+        pass
+    rows = _rows(tmp_path / "fair.sqlite")
+    assert set(rows) == {"meta", "content_items", "scenarios"}
+    assert {key for key, _ in rows["meta"]} == {"applied", "applied_content", "seed_complete"}

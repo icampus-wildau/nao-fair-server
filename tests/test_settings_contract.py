@@ -7,9 +7,6 @@ No robot is connected in any test.
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
-
 import pytest
 from fastapi.testclient import TestClient
 
@@ -149,14 +146,14 @@ def test_out_of_range_apply_names_the_field_and_changes_nothing(client, screen, 
 def test_invalid_apply_keeps_the_previous_session(client):
     runtime = client.app.state.runtime
     applied = _applied(client)
-    snapshot = runtime.prompt_snapshot
+    content = dict(runtime.applied_content)
     state = runtime.conversation_state
     bad = _llm(applied, max_utterance_seconds=12.5, llm_model="other")
     assert _apply(client, "llm", bad, applied["revision"]).status_code == 422
     assert runtime.applied.llm_model == applied["llm_model"]
-    assert runtime.prompt_snapshot == snapshot
+    assert runtime.applied_content == content
     assert runtime.conversation_state == state
-    assert runtime.store.load_runtime()[0].model_dump(mode="json") == applied
+    assert runtime.store.load_runtime().model_dump(mode="json") == applied
 
 
 def test_scenario_save_rejects_invalid_settings_without_storing(client):
@@ -195,16 +192,6 @@ def test_fresh_store_applied_validates_and_round_trips(client):
     assert applied["region"] in catalog.GLADIA_REGIONS
     assert isinstance(applied["max_utterance_seconds"], int)
     assert _apply(client, "robot", _robot(applied), applied["revision"]).status_code == 200
-
-
-def test_seed_does_not_import_the_booth():
-    source = Path(__file__).resolve().parents[1] / "nao_fair" / "seed.py"
-    imported = [
-        node.module or ""
-        for node in ast.walk(ast.parse(source.read_text()))
-        if isinstance(node, ast.ImportFrom)
-    ]
-    assert not [name for name in imported if name.startswith("nao_fair.booth")]
 
 
 def test_errors_never_echo_values(client):

@@ -35,7 +35,7 @@ def test_robot_switch_is_adopted_once_and_stored(tmp_path):
     asyncio.run(link._read_robot_armed(force=True))
     assert runtime.applied.autostart_enabled is False
     assert runtime.applied.revision == initial_revision + 1
-    assert runtime.store.load_runtime()[0].autostart_enabled is False
+    assert runtime.store.load_runtime().autostart_enabled is False
 
     # An explicit Apply can change the switch without an older robot read undoing it.
     runtime.adopt_robot_armed(True)

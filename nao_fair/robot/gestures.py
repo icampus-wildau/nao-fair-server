@@ -10,8 +10,8 @@ The motion itself stays with ``naoqi_control``'s ``Motion`` of the link's contro
 same path as ``LiveLink.execute_motion`` and the speech motions: a second play on an arm
 or the head that is already moving is ignored there, ``Motion.cancel`` ends a gesture, and
 a closing link plays nothing. A gesture never speaks, retries after a reconnect or asks the
-model again. The descriptions are German like the booth tools they replace; the voice
-conversation and the model prompt are German.
+model again. The descriptions are German; the voice conversation and the model prompt
+are German.
 """
 
 from __future__ import annotations
