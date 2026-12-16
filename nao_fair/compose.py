@@ -137,11 +137,25 @@ def applied_overlay(
             "follow_up_delay_seconds": applied.follow_up_delay_seconds,
             "history_reset_seconds": applied.history_reset_seconds,
             "response_timeout_seconds": applied.response_timeout_seconds,
+            "delivery_seconds_per_character": delivery_seconds_per_character(applied),
         },
     }
     if prompt:
         settings["prompt"] = prompt
     return ProjectOverlay(label="NAO Fair applied scenario", **settings)
+
+
+CHARACTER_SECONDS = 0.1
+"""The delivery budget per answer character at 100 % speech speed (vschroeter/Zuruf#490).
+
+The NAO reads about 12-15 characters a second at 100 % (to be measured on the robot);
+0.1 s leaves a margin on top of Zuruf's fixed 30 s, so a long answer the robot speaks
+slowly is not cut by ``delivery_timeout``."""
+
+
+def delivery_seconds_per_character(applied: Applied) -> float:
+    """``[session] delivery_seconds_per_character`` for the applied speech speed."""
+    return min(1.0, round(CHARACTER_SECONDS * 100 / max(applied.speech_speed, 1), 4))
 
 
 def pronunciation(applied: Applied) -> dict[str, str]:

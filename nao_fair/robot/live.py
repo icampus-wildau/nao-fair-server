@@ -17,7 +17,9 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from nao_fair.catalog import BINDING_MOTIONS
+from nao_fair.compose import pronunciation
 from nao_fair.models import Applied
+from nao_fair.speech_text import NaoSpeechText
 
 if TYPE_CHECKING:
     from nao_fair.runtime import Runtime
@@ -25,6 +27,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _SERVICE_WATCH_SECS = 2.0
+
+_POST_GRACE_SECS = 1.0
+"""How long a cut answer sentence waits for a post still on the qi worker."""
+
+_STOP_GRACE_SECS = 1.5
+"""How long a cut answer sentence waits for ``stopAll``. With the post grace this stays
+below Zuruf's 3 s for ``speak()`` to return after its cancellation."""
+
+
+class SpeechFailed(RuntimeError):
+    """The robot did not speak an answer sentence to its end; the session's ``device_error``."""
 
 _BUTTON_ATTR = {
     "front_head": "front_head",
@@ -97,6 +110,11 @@ class LiveLink:
         self._speech_held_idle = False
         self._accompanying = False
         self._accompanying_token: object | None = None
+        self.speech_text = NaoSpeechText()
+        self._speech_speed = 100
+        self._answer_owner: _AnswerSentence | None = None
+        self._answer_stops = 0
+        self._answer_cuts: set[asyncio.Future] = set()
         self._motion_epoch = 0
         self.microphone: Any = None
         self._device: Any = None
@@ -293,14 +311,18 @@ class LiveLink:
 
     async def on_applied(self, applied: Applied, screen: str) -> None:
         del screen
-        from nao_fair.booth.processors.nao_speech_processor import set_tts_word_replacements
-
-        set_tts_word_replacements(self.runtime.replacement_pairs(applied))
+        self.use_pronunciation(applied)
         await self._prepare_audio(applied)
         # Microphone and speech recognition switches reach the session's device
         # (``Nao.pause_input``), not the bridge (vschroeter/Zuruf#487).
 
+    def use_pronunciation(self, applied: Applied) -> None:
+        """This robot's pronunciation rules from the applied snapshot (vschroeter/Zuruf#490)."""
+        self.speech_text = NaoSpeechText(pronunciation(applied))
+
     async def on_audio_changed(self, applied: Applied) -> None:
+        self._speech_speed = int(applied.speech_speed)
+
         def update() -> None:
             self.nao.audio.service.setOutputVolume(int(applied.volume))
             self.nao.tts.set_speed(int(applied.speech_speed))
@@ -444,37 +466,103 @@ class LiveLink:
             return
 
     async def say_answer(self, text: str) -> None:
-        """Speak one answer sentence with NAOqi and return once it ended.
+        """Speak one answer sentence with ALTextToSpeech; return once the robot finished it.
 
-        The minimal answer speech of ``robot.device.Nao`` (vschroeter/Zuruf#486); C3
-        (#490) replaces it with native sentence delivery. A cancellation stops the
-        robot's speech before it propagates.
+        ``robot.device.Nao.speak`` calls it once per sentence (vschroeter/Zuruf#490), and
+        returning is what tells Zuruf that the sentence sounded. So it waits for the
+        ``say`` future to finish, not only for the post. ``text`` is the sentence as
+        generated; the robot's pronunciation is applied here, once, to a copy.
+
+        While its sentence plays, the answer owns the speaker; any other post (a fixed
+        phrase, a dialog line) takes it over. A cancellation (interrupt, delivery
+        timeout, session close) first waits, bounded, for a post still on its way, so no
+        sentence starts after the stop, then stops the native playback if the answer
+        still owns it, releases it and re-raises. The cut sentence's late completion is
+        ignored. A failure raises ``SpeechFailed``, so the session ends the turn with
+        ``device_error`` instead of confirming a sentence nobody heard: no post, an
+        error future, the per-sentence limit, a ``stop_speech`` or the link closing.
         """
-        from naoqi_control import say_timeout_secs
         from naoqi_control.qi import QiCall
 
-        normalized = await self._normalized(text)
+        normalized = self.speech_text.apply(text)
         if not normalized.strip():
             return
-        async with self._speech_lock:
-            if self._closing:
-                return
-            future = await self._post_say_locked(normalized, "plain")
-        if future is None:
-            return
+        sentence = _AnswerSentence()
+        stops = self._answer_stops
+        post = asyncio.ensure_future(self._post_answer(normalized, sentence))
         try:
+            future = await asyncio.shield(post)
+            if future is None:
+                raise SpeechFailed("Der Roboter konnte den Satz nicht beginnen.")
             await asyncio.wait_for(
                 QiCall.wait(future, self.nao.call_qi, lambda: self._closing),
-                say_timeout_secs(normalized),
+                self.sentence_seconds(normalized),
             )
-        except TimeoutError:
-            await self._stop_tts()
-        except asyncio.CancelledError:
+            if self._closing:
+                raise SpeechFailed("Die Verbindung zum Roboter wurde geschlossen.")
+            if stops != self._answer_stops:
+                raise SpeechFailed("Die Antwort wurde am Roboter gestoppt.")
+            if await self._future_failed(future):
+                raise SpeechFailed("Der Roboter konnte den Satz nicht sprechen.")
+        except BaseException as exc:
+            cut = asyncio.ensure_future(self._cut_answer(post, sentence))
             try:
-                await asyncio.wait_for(asyncio.shield(self._stop_tts()), 2.0)
-            except Exception:
-                logger.exception("Could not stop the answer speech")
+                await asyncio.shield(cut)
+            except asyncio.CancelledError:
+                # Cancelled again (close after interrupt): the bounded cut still runs.
+                self._answer_cuts.add(cut)
+                cut.add_done_callback(self._answer_cuts.discard)
+            if isinstance(exc, TimeoutError):
+                raise SpeechFailed("Der Roboter hat den Satz nicht rechtzeitig beendet.") from exc
             raise
+        if self._answer_owner is sentence:
+            self._answer_owner = None
+
+    def sentence_seconds(self, normalized: str) -> float:
+        """The limit for one sentence: NAOqi's length estimate, stretched for slow speech."""
+        from naoqi_control import say_timeout_secs
+
+        return say_timeout_secs(normalized) * max(1.0, 100 / max(self._speech_speed, 1))
+
+    async def _post_answer(self, normalized: str, sentence: _AnswerSentence):
+        async with self._speech_lock:
+            if self._closing or sentence.cut:
+                return None
+            future = await self._post_say_locked(normalized, "plain")
+            if future is not None:
+                self._answer_owner = sentence
+        if sentence.cut and self._answer_owner is sentence:
+            # Cut while the post was on the qi worker: stop it now that it started.
+            self._answer_owner = None
+            await self._stop_answer_tts()
+        return future
+
+    async def _cut_answer(self, post: asyncio.Future, sentence: _AnswerSentence) -> None:
+        """Stop a cut sentence at most once, within ``ANSWER_CUT_SECS`` in all."""
+        sentence.cut = True
+        try:
+            await asyncio.wait_for(asyncio.shield(post), _POST_GRACE_SECS)
+        except Exception:
+            pass  # still posting (its own tail stops it) or failed: nothing plays
+        if self._answer_owner is not sentence:
+            return  # never started, already stopped, or another line has the speaker
+        self._answer_owner = None
+        await self._stop_answer_tts()
+
+    async def _stop_answer_tts(self) -> None:
+        try:
+            await asyncio.wait_for(self._stop_tts(), _STOP_GRACE_SECS)
+        except Exception:
+            logger.exception("Could not stop the answer speech")
+
+    async def _future_failed(self, future: object) -> bool:
+        has_error = getattr(future, "hasError", None)
+        if not callable(has_error):
+            return False
+        try:
+            return bool(await self.nao.call_qi(has_error))
+        except Exception:
+            return False
 
     async def read_dialog_position(self) -> dict | None:
         from nao_fair.robot.autostart import POSITION
@@ -578,12 +666,12 @@ class LiveLink:
             self._accompanying_token = None
 
     async def _normalized(self, text: str) -> str:
-        from nao_fair.booth.processors.nao_speech_processor import _normalize_tts
-
-        return await _normalize_tts(text)
+        return self.speech_text.apply(text)
 
     async def _post_say_locked(self, normalized: str, delivery: str):
         from naoqi_control.qi import QiCall
+
+        self._answer_owner = None  # every post takes the speaker; say_answer claims it after
 
         if delivery == "animated":
             return await self.nao.call_qi(
@@ -710,8 +798,16 @@ class LiveLink:
             item.done.set()
 
     async def stop_speech(self) -> None:
+        """Stop everything the robot says now: queued phrases and the native playback.
+
+        ``Runtime`` interrupts a running answer through the session first; an answer
+        sentence that still finds itself stopped here fails instead of going on with the
+        next sentence.
+        """
         async with self._speech_lock:
             self._discard_queued_locked()
+            self._answer_stops += 1
+            self._answer_owner = None
             await self._stop_tts()
 
     async def _stop_tts(self) -> None:
@@ -782,14 +878,13 @@ class LiveLink:
             posture=applied.posture,
         )
         await self._prepare_audio(applied)
-        from nao_fair.booth.processors.nao_speech_processor import set_tts_word_replacements
-
-        set_tts_word_replacements(self.runtime.replacement_pairs(applied))
+        self.use_pronunciation(applied)
 
     async def _prepare_audio(self, applied: Applied) -> None:
         volume = int(applied.volume)
         speed = int(applied.speech_speed)
         language = nao_language(applied.tts_language)
+        self._speech_speed = speed
 
         def _apply() -> None:
             self.nao.audio.service.setOutputVolume(volume)
@@ -871,6 +966,15 @@ class LiveLink:
                     misses = 0
         except asyncio.CancelledError:
             return
+
+
+class _AnswerSentence:
+    """One answer sentence's claim on the speaker; ``cut`` once its answer was cut."""
+
+    __slots__ = ("cut",)
+
+    def __init__(self) -> None:
+        self.cut = False
 
 
 class _QueuedSpeech:

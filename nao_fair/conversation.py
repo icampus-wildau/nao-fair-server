@@ -18,6 +18,7 @@ from zuruf import (
     ConfigurationChanges,
     Credentials,
     SessionEvent,
+    State,
     ZurufDevice,
     ZurufProject,
     ZurufSession,
@@ -186,6 +187,18 @@ class Conversation:
             await self.device.pause_input(input_pause)
         # Another reason while paused stays paused: no dial in between.
         self.input_pause = input_pause
+
+    async def stop_answer(self) -> bool:
+        """Stop a running answer (``stop_speech``); a listening turn goes on (#490).
+
+        Interrupting ends the turn and cancels the device's ``speak()``, which stops the
+        robot's playback; an interrupted answer opens no follow-up window. ``False``
+        when no answer was running.
+        """
+        if self._closed or self.session.state not in (State.THINKING, State.SPEAKING):
+            return False
+        await self.session.interrupt(reason="manual")
+        return True
 
     async def interrupt_reply(self) -> None:
         """Stop the answer and listen again (a dialog reset during a reply)."""

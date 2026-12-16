@@ -949,12 +949,21 @@ class Runtime:
         return await self.command("speak", run)
 
     async def stop_speech(self) -> dict:
-        async def run() -> None:
-            link = self._link_or_none()
-            if link is not None:
-                await link.stop_speech()
+        return await self.command("stop_speech", self._stop_speech)
 
-        return await self.command("stop_speech", run)
+    async def _stop_speech(self) -> None:
+        """Stop the answer through the session, then the robot's other speech (#490).
+
+        Only the session's interrupt keeps a stopped answer from going on with its next
+        sentence; the link's stop then ends phrases and dialog lines.
+        """
+        with self.lock:
+            conversation = self._conversation
+        if conversation is not None:
+            await conversation.stop_answer()
+        link = self._link_or_none()
+        if link is not None:
+            await link.stop_speech()
 
     async def execute_motion(self, motion: str) -> dict:
         async def run() -> None:
@@ -1008,9 +1017,7 @@ class Runtime:
             elif action == "stop_conversation":
                 await self._stop_conversation(clear=False)
             elif action == "stop_speech":
-                link = self._link_or_none()
-                if link is not None:
-                    await link.stop_speech()
+                await self._stop_speech()
             elif action == "toggle_conversation":
                 with self.lock:
                     idle = self.conversation_state == "idle"

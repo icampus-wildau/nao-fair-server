@@ -203,6 +203,8 @@ renders state from `conversation.state_changed` and lines from `transcript.messa
 | same, model off (`llm_enabled = false`) | `idle` | Transcription only: the visitor line, no answer, nothing spoken | `transcript.message` visitor |
 | Stop (`POST /api/conversation/stop`, button) | any state | Interrupt, close a pending or open follow-up window: `idle`; lines stay | `conversation.state_changed` |
 | Stop and clear (`POST /api/conversation/stop-and-clear`, spoken stop) | any state | As stop, then history forgotten | as stop, `transcript.replaced` `[]` |
+| Stop speech (`POST /api/speech/stop`, `stop_speech` binding) | `thinking`, `speaking` | The answer is interrupted through the session (the robot stops, no next sentence, no follow-up window): `idle`; then queued phrases and any other speech stop. Lines keep the spoken part | `conversation.state_changed` |
+| same | `idle`, `listening` | The turn goes on; only phrases and dialog speech stop | none for the conversation |
 | Dialog reset | any state | A reply stops and the robot listens again; lines stay | dialog events |
 | Idle reset (`history_reset_seconds` without a turn) | `idle` | History forgotten | `transcript.replaced` `[]` |
 | A turn fails (no speech, lost STT connection, model error) | `listening`, `thinking` | `idle`; Zuruf's default failure phrase is spoken once per `cooldown_seconds` (10 s) through the robot; a lost STT connection never becomes a line or an answer | `action.failed` `conversation` |
@@ -223,6 +225,70 @@ them itself where a robot or language Apply should forget them.
 Sources: `runtime.py`, `conversation.py`, `robot/device.py`; tests in
 `test_apply_stop_modes.py`, `test_manual_message.py`, `test_mvp_validation.py`,
 `test_migration_baseline.py`.
+
+## Answer speech
+
+How the robot speaks Zuruf's answers, `say` lines and spoken feedback with its own
+ALTextToSpeech (vschroeter/Zuruf#490, decision #479).
+
+- **By sentence.** `Nao.speak` takes `answer.sentences()` and `LiveLink.say_answer`
+  posts one sentence and returns only when NAOqi's `say` future has finished, not when
+  the post returns. Fetching the next sentence tells Zuruf that the previous one has
+  sounded; the session's delivery (`delivery_completed`, then the follow-up window of a
+  voice turn) comes only after the last sentence ended. Not `chunks()`: a chunk can hold
+  5 sentences or 400 characters, and a cut would count it as heard as a whole.
+- **Pronunciation.** `nao_fair/speech_text.py` (`NaoSpeechText`, taken over from the
+  booth) turns typographic dashes, quotes and the ellipsis plain and applies the
+  enabled pronunciation rules (`compose.pronunciation`) in one pass: whole words,
+  case-sensitive, longest source first, literal replacement, never applied to its own
+  output. The link applies it once, to the copy it posts: answer sentences
+  (`sentence.text`, not Zuruf's `spoken_text`), feedback, fixed phrases and dialog
+  lines. Transcripts, Zuruf's history and the visible lines keep the generated or typed
+  text. The rules are per link, set on connect and on every Apply; the Zuruf project has
+  no `[services.tts] replacements` (owner decision on #490). The browser test still
+  uses the booth's own copy until E1–E3.
+- **Voice settings.** Volume, speed and TTS language are the robot's applied settings
+  (`_prepare_audio` on connect and Apply, the slider for volume and speed).
+- **Cut.** An interrupt (stop, stop speech, Apply, a dialog reset), a
+  `delivery_timeout` or the session closing cancels `speak()`. The sentence waits up to
+  1 s for a post still on the qi worker, so no sentence starts after the stop, then
+  calls `stopAll` (up to 1.5 s) if the answer still owns the speaker, and re-raises:
+  inside Zuruf's 3 s for `speak()` to return. The answer owns the speaker from its post
+  until the sentence ends; any other post (a fixed phrase, a dialog line) takes it, and
+  a cut answer then stops nothing. The cut sentence's late completion is ignored.
+- **Failure.** A sentence that cannot start (no future), ends with an error future,
+  exceeds its own limit (NAOqi's length estimate, stretched by 100 / speech speed), or
+  finds itself stopped by the link's `stop_speech` or a closing link raises
+  `SpeechFailed`: the session ends the turn with `device_error`, speaks no feedback and
+  drops the turn from the history (Zuruf's rule for errors without a tool call).
+- **Budget.** `[session] delivery_timeout_seconds` stays Zuruf's 30 s;
+  `delivery_seconds_per_character` is 0.1 s × 100 / speech speed (0.125 s at the
+  default 80 %), so a long answer at a slow speed is not cut. A slider change takes
+  effect at the next robot or language Apply.
+- **Spoken feedback** is Zuruf's default, once per failed turn and cooldown, through the
+  same `speak()`; it never enters the history. `device_error` and `delivery_timeout`
+  stay silent.
+- **Follow-up tail.** `follow_up_delay_seconds` keeps the applied 0.3 s, measured from
+  the end of the last `say` future.
+- **`answer.spoken` is not used.** ALTextToSpeech raises word and bookmark events
+  (`ALTextToSpeech/CurrentWord`, `\mrk=N\` bookmarks), but they follow the synthesizer,
+  not the loudspeaker, and their lead over the audio is unmeasured; they are no echo
+  reference either. So the history counts whole sentences.
+
+Accuracy of the history after a cut: it keeps the finished sentences and the sentence
+in progress, marked by Zuruf as cut off and only partly heard, however early the cut
+came. A sentence posted but cut before it sounded (post on the qi worker) still counts
+as in progress. A turn that ends with `device_error` keeps nothing. Fixed phrases and
+dialog lines are not in the history (C5).
+
+Hardware measurements still due: the voice tail after `say` returns versus the 0.3 s
+follow-up delay (#292); characters per second at 50, 80, 100 and 400 % for the delivery
+budget; the time from `stopAll` to silence and from a cut to the next sentence; whether a
+`say` stopped by `stopAll` ends with an error future; the lead of word and bookmark
+events over the loudspeaker (before any `answer.spoken`); qi post latency under load.
+
+Sources: `robot/device.py`, `robot/live.py`, `speech_text.py`, `compose.py`,
+`runtime.py`; tests in `test_native_speech.py`.
 
 ## Gestures and actions
 
