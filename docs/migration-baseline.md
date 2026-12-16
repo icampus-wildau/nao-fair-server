@@ -98,7 +98,7 @@ Existing tests that already cover retained workflows and are not duplicated:
 | `test_apply_stop_modes.py`, `test_manual_message.py`, `test_mvp_validation.py` | B3: Apply over the four states, failed and stale Apply, keep/forget table, stop and follow-up, typed turns, service modes |
 | `test_pending_connection.py`, `test_disconnect.py`, `test_known_robots.py`, `test_naoqi_connect_retry.py` | B2, C1 |
 | `test_pipeline_lifecycle.py` | B2 replaced it: the robot's Zuruf session lifecycle (fake services, fake bridge, fake NAOqi) |
-| `test_browser_pipeline.py`, `test_browser_audio.py` | F1 deletes with the booth; browser path E1-E3 |
+| `test_browser_test.py` (replaced `test_browser_pipeline.py`, `test_browser_audio.py` in E1) | E1-E3 |
 | `test_dialog.py`, `test_speak_queue.py`, `test_robot_sit_action.py` | C3-C5 |
 | `test_autostart.py`, `test_armed_sync.py`, `test_standby_integration.py` | C2, C5 |
 | `test_event_stream.py` | D1, D2 |
