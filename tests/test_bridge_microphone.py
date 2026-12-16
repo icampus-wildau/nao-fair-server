@@ -25,6 +25,7 @@ from nao_fair.programs import _bridge_version
 from nao_fair.robot import autostart
 from nao_fair.robot.bridge_audio import NaoBridgeMicrophone
 from nao_fair.robot.live import LiveLink
+from nao_support import FakeEyes, fake_buttons
 
 TOKEN = "geheim"
 FORMAT = audio_format_payload()
@@ -414,6 +415,8 @@ class FakeNao:
         self.said = []
         self.motions = []
         self.closed = False
+        self.eyes = FakeEyes()
+        self.buttons = fake_buttons()
         system = SimpleNamespace(robotName=self._robot_name)
         services = {"ALMemory": self.memory, "ALSystem": system}
         self.session = SimpleNamespace(service=lambda name: services[name])

@@ -101,6 +101,8 @@ class LiveLink:
         self.microphone: Any = None
         self._device: Any = None
         self._bridge_ever_ready = False
+        self._bound: list[tuple[Any, Any, Any]] = []
+        self._button_epoch = 0
 
     @classmethod
     async def open(
@@ -153,6 +155,7 @@ class LiveLink:
         if self._closing:
             return
         self._closing = True
+        self._unbind_buttons()
         async with self._speech_lock:
             self._discard_queued_locked()
         health = self._health
@@ -365,11 +368,14 @@ class LiveLink:
         if self._closing:
             raise RuntimeError("The robot link is closed.")
         self._device = device
+        self._bind_buttons()  # a new attachment: one fresh subscription per sensor
         self._publish_bridge()
 
     def detach_device(self, device: Any) -> None:
         if self._device is device:
             self._device = None
+            if not self._closing:
+                self._bind_buttons()  # phrases, gestures and dialogs keep their buttons
             self._publish_bridge()
 
     def _bridge_changed(self, state: str, detail: str) -> None:
@@ -380,6 +386,9 @@ class LiveLink:
             logger.warning("Microphone bridge lost: %s", detail)
         if self._device is not None:
             self._publish_bridge()
+            refresh = getattr(self._device, "refresh_eyes", None)
+            if refresh is not None:
+                refresh()
 
     def _publish_bridge(self) -> None:
         if self._closing or self.runtime is None:
@@ -790,22 +799,45 @@ class LiveLink:
         await self.nao.call_qi(_apply)
 
     def _bind_buttons(self) -> None:
+        """Subscribe every sensor once; an earlier subscription of this link is removed first.
+
+        Called when the link opens and again whenever the attached device changes, so a
+        reconnect or a reopened session never leaves a second callback behind. The
+        callbacks only report raw down/up; ``Runtime`` classifies and maps them.
+        """
+        self._unbind_buttons()
+        if getattr(self.nao, "buttons", None) is None:
+            return
+        self._button_epoch += 1
+        epoch = self._button_epoch
         for sensor_id, attr in _BUTTON_ATTR.items():
             button = getattr(self.nao.buttons, attr)
-            button.on_pressed(self._on_down(sensor_id))
-            button.on_released(self._on_up(sensor_id))
+            down, up = self._on_down(sensor_id, epoch), self._on_up(sensor_id, epoch)
+            button.on_pressed(down)
+            button.on_released(up)
+            self._bound.append((button, down, up))
 
-    def _on_down(self, sensor_id: str):
+    def _unbind_buttons(self) -> None:
+        bound, self._bound = self._bound, []
+        for button, down, up in bound:
+            for name, callback in (("_on_pressed_callbacks", down), ("_on_released_callbacks", up)):
+                callbacks = getattr(button, name, None)
+                if callbacks is not None and callback in callbacks:
+                    callbacks.remove(callback)
+        # A callback that was already scheduled finds a newer epoch and does nothing.
+        self._button_epoch += 1
+
+    def _on_down(self, sensor_id: str, epoch: int):
         async def callback() -> None:
-            if self._closing:
+            if self._closing or epoch != self._button_epoch:
                 return
             self.runtime.note_sensor_down(sensor_id)
 
         return callback
 
-    def _on_up(self, sensor_id: str):
+    def _on_up(self, sensor_id: str, epoch: int):
         async def callback() -> None:
-            if self._closing:
+            if self._closing or epoch != self._button_epoch:
                 return
             self.runtime.note_sensor_up(sensor_id)
 

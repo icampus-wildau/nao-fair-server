@@ -143,6 +143,12 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
   (`Nao.pause_input`): Zuruf stops reading, the socket closes, and it is no loss
   (bridge readiness unknown, no warning). A new connection never continues the
   previous one.
+- The eyes follow the session's display state (`Nao.show_display_state`): idle
+  white, listening blue (also while a follow-up window is open), the user speaking
+  cyan, thinking yellow, speaking green. Idle with the input paused is dim grey, idle
+  with the bridge lost is red, an unavailable device is off. The link subscribes each
+  of the seven sensors once and again, replacing the old callbacks, whenever the
+  attached device changes; a press scheduled before that is dropped.
 - Disconnect stops speech and conversation, cancels a running gesture, clears
   model context and transcript, closes the laptop's bridge socket, and releases
   Standby. It preserves applied configuration and the current posture. The robot
