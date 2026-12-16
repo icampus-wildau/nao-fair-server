@@ -6,8 +6,9 @@ Each ``stream()`` dials the bridge once and checks the bridge contract
 any audio and must be the front microphone's 16 kHz mono PCM16; every audio block
 holds whole samples. A refused, failed, silent or closed connection, a broken
 contract and a bridge that released its microphone raise ``AudioSourceLost``. The
-Zuruf session that reads the source then reports it unavailable, ends a listening
-turn and dials again with its own backoff; this module has no redial loop.
+Zuruf session that reads the source then reports the device's input lost (the device
+keeps speaking), ends a listening turn and dials again with its own backoff; this
+module has no redial loop.
 
 Capture that the operator switched off is not a loss: the stream holds no socket
 and waits, without reports. ``close()`` (robot disconnect) shuts the laptop's socket
@@ -73,7 +74,6 @@ class NaoBridgeMicrophone(WebSocketAudioSource):
         self.subscribed: bool | None = None
         self._on_change = on_change
         self._capture = capture_enabled
-        self._closed = False
         self._wake = asyncio.Event()
 
     def __repr__(self) -> str:
@@ -84,23 +84,20 @@ class NaoBridgeMicrophone(WebSocketAudioSource):
     def capture_enabled(self) -> bool:
         return self._capture
 
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
     def set_capture(self, enabled: bool) -> None:
         """Switch capture on or off. Off drops the socket without reporting a loss."""
-        if self._closed or enabled == self._capture:
+        if self.closed or enabled == self._capture:
             return
         self._capture = enabled
         self._set_state("connecting" if enabled else "disabled", "")
         self._wake.set()
 
-    def close(self) -> None:
+    async def close(self) -> None:
         """Robot disconnect: drop the laptop socket now and end every stream."""
-        if self._closed:
+        was_closed = self.closed
+        await super().close()
+        if was_closed:
             return
-        self._closed = True
         self._set_state("closed", "")
         self._wake.set()
 
@@ -148,7 +145,7 @@ class NaoBridgeMicrophone(WebSocketAudioSource):
 
     async def stream(self) -> AsyncIterator[bytes]:
         """Blocks of whole PCM16 samples from one connection; see the module."""
-        while not self._closed:
+        while not self.closed:
             if not self._capture:
                 self._wake.clear()
                 await self._wake.wait()
@@ -175,17 +172,12 @@ class NaoBridgeMicrophone(WebSocketAudioSource):
                 except StopAsyncIteration:
                     return
                 except AudioSourceLost as error:
-                    if self._closed or not self._capture:
+                    if self.closed or not self._capture:
                         return
                     self._set_state("lost", error.detail)
                     raise
-                if self._closed or not self._capture:
+                if self.closed or not self._capture:
                     return
-                if len(block) % BRIDGE_FORMAT.frame_bytes:
-                    # Never pass half a sample on: it would shift every later sample.
-                    detail = "The bridge sent a PCM16 block with an odd byte count."
-                    self._set_state("lost", detail)
-                    raise AudioSourceLost(detail)
                 yield block
         finally:
             stop.cancel()
@@ -196,7 +188,7 @@ class NaoBridgeMicrophone(WebSocketAudioSource):
             await inner.aclose()
 
     def _set_state(self, state: BridgeState, detail: str) -> None:
-        if self._closed and state != "closed":
+        if self.closed and state != "closed":
             return
         if state == self.state and detail == self.detail:
             return

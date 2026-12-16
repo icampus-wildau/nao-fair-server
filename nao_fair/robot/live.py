@@ -351,10 +351,11 @@ class LiveLink:
     async def attach_device(self, device: Any) -> None:
         """Hand the bridge to a Zuruf device whose ``microphone()`` is ``self.microphone``.
 
-        ``robot.device.Nao.start()`` calls it. Zuruf then redials a lost bridge and makes
-        the device unavailable meanwhile; speech, gestures, Armed and the lease stay with
-        this link. ``close()`` sets the device unavailable, which ends a listening turn
-        and the reading.
+        ``robot.device.Nao.start()`` calls it. Zuruf then redials a lost bridge; meanwhile
+        only the device's input is lost (activation is refused with ``input_lost``) and
+        the robot keeps speaking. Gestures, Armed and the lease stay with this link.
+        ``close()`` sets the device unavailable, which ends a listening turn and the
+        reading.
         """
         if self._closing:
             raise RuntimeError("The robot link is closed.")
@@ -413,7 +414,7 @@ class LiveLink:
                 logger.exception("Could not mark the robot device unavailable")
         microphone = self.microphone
         if microphone is not None:
-            microphone.close()
+            await microphone.close()
 
     async def _watch_services(self) -> None:
         """Publish bridge readiness and whether the autostart process answers."""
