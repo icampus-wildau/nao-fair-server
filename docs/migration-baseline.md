@@ -1,0 +1,119 @@
+# Migration baseline
+
+A small, runnable record of staff and visitor workflows on the stack before the
+migration to embedded Zuruf (epic [vschroeter/Zuruf#62](https://github.com/vschroeter/Zuruf/issues/62),
+ticket A1 #481). Later tickets use it to see what changed on purpose. It is
+deliberately thin: it pins what an operator or visitor can observe, not how the
+old `nao_fair/booth/` pipeline works. There is no database conversion suite and
+no second runtime.
+
+Run it:
+
+```bash
+uv sync --locked --extra dev --extra robot --extra browser
+uv run pytest tests/test_migration_baseline.py   # server, 22 tests
+pnpm test                                         # frontend, src/model/migration-baseline.test.ts, 14 tests
+```
+
+## Evidence classes
+
+| Class | What it is | Where |
+|---|---|---|
+| Simulation | Deterministic: temporary SQLite, `TestDriver` as fake NAOqi/bridge, synthetic content, no keys, no network | This baseline, the existing server suite, offline Playwright |
+| Cloud | Real Gladia/OpenAI calls | `e2e/llm-real.spec.ts` and #499. Not part of the baseline; not run for A1 |
+| Physical NAO | A robot at the booth | #503. Not part of the baseline |
+
+A passing baseline says nothing about the last two. Do not report a hardware or
+cloud result from it.
+
+## Fixtures
+
+`tests/baseline_support.py` and `tests/conftest.py` (fixture `baseline`):
+
+- Temporary SQLite and secrets file per test; `OPENAI_API_KEY` and `GLADIA_API_KEY` removed from the environment.
+- Three knowledge items in a fixed order, one optional local context, two TTS rules and two vocabulary terms (one disabled each), one dialog with a planning (`human`) line and a motion line, a disabled `speak` binding that keeps its action, an active dialog.
+- A second draft stored as scenario "Messe Tag 2" (other personality, no local context, one knowledge item) next to the first scenario "Messe Tag 1".
+- `TestDriver` is the fake NAOqi and event source. `ScriptedRobot` plays a fixed exchange through it (states, visitor and robot lines, a press). `record_events` collects hub events in order without sockets or timing.
+- The frontend baseline feeds synthetic pictures and events to the pure `reduce` and draft functions; it opens no socket.
+
+## Retained workflows and deliberate changes
+
+Retained (assertions stay true after the migration):
+
+- Content, scenarios and Apply: library edits leave the applied snapshot alone until the next Apply; scenarios load without applying; prompt order is personality, system prompt, knowledge in order, then local context; local context is optional; a disabled gesture keeps its action.
+- Stale `expected_revision` returns 409 and changes nothing.
+- Interaction edits, audio sliders, normal stop and dialog reset keep the conversation and visible lines. Stop-and-clear and disconnect clear them.
+- Disconnect keeps the applied configuration and the last address, returns to idle, and refuses late robot reports.
+- A failed attach keeps the failure and no robot name. Hardware commands need a robot.
+
+Deliberate changes (decided in #478 and the epic's "One conversation history"):
+
+- **Apply of robot or language clears the visible transcript.** Today the lines stay (`transcript.replaced` is not emitted). Two server tests and one frontend test record this and are inverted by B3 and D2.
+- The visible transcript comes from the gateway history, not from a Fair transcript store and relay (D2). The `picture`/`transcript.*` event shapes change.
+- Stale events are ignored in one place; today the frontend reducer takes any `config.applied`, including an older revision (D2).
+- The application hub is narrowed (D1); the `config.applied` event shape and the multi-window flow are reworked (D1, D3).
+
+## Test to ticket map
+
+Tests live in `tests/test_migration_baseline.py` (server, `S`) and
+`src/model/migration-baseline.test.ts` in the frontend repository (`F`).
+Fate: **keep** stays as is; **replace** is changed by the named ticket.
+
+| Test | Owner | Fate and what changes |
+|---|---|---|
+| S `applied_scenario_composes_in_order` | B1, A4 | keep order; B1 moves composition to an overlay, section count may change |
+| S `local_context_is_optional` | B1, A4 | keep |
+| S `library_edit_leaves_the_applied_scenario_alone` | B1 | keep; reads `runtime.sections_for` today, replace that accessor with the in-memory project |
+| S `second_draft_loads_without_applying` | B1, D3 | keep |
+| S `disabled_binding_keeps_its_action` | A4, C2 | keep; schema may change shape |
+| S `dialog_keeps_planning_lines_unspoken` | B3, C5 | keep the planning-line rule; the dialog-test call changes with C5 |
+| S `no_real_keys_in_the_fixture` | A1 | keep |
+| S `stale_revision_is_rejected_and_changes_nothing` | B3, D3 | keep |
+| S `every_window_receives_the_new_applied_state` | D1, D3 | replace event name and payload; keep "all windows see the new state" |
+| S `picture_after_reconnect_replaces_state` | D2 | replace: transcript from the gateway snapshot, not `picture.transcript` |
+| S `interactions_apply_keeps_conversation_and_transcript` | B3 | keep |
+| S `llm_apply_returns_to_idle_and_keeps_the_transcript_today` | B3, D2 | **replace**: transcript is cleared; idle stays |
+| S `robot_apply_returns_to_idle_and_keeps_the_transcript_today` | B3, D2 | **replace**: transcript is cleared |
+| S `audio_sliders_keep_the_conversation` | B3 | keep |
+| S `normal_stop_keeps_the_transcript` | B3, C3 | keep; physical cancel is C3 |
+| S `stop_and_clear_interrupts_and_clears` | B3, C3 | keep; the `transcript.replaced` event goes with D2 |
+| S `dialog_reset_keeps_the_conversation` | C5 | keep |
+| S `disconnect_clears_lines_and_keeps_configuration` | B2, F3 | keep; `runtime.transcript` check moves to gateway history |
+| S `events_after_disconnect_are_refused` | B2, F3 | keep |
+| S `hardware_commands_need_a_robot` | C1, C2 | keep |
+| S `refused_connection_keeps_the_failure` | C1 | keep |
+| S `fake_events_arrive_in_order` | A1, D1 | replace event names with D1's hub; keep ordering |
+| F `transcript and Apply` (robot or language Apply leaves lines) | B3, D2 | **replace**: Apply clears them |
+| F other `transcript and Apply` tests | D2 | keep duplicate-id and snapshot-replacement rules |
+| F `interruption and disconnect` (four) | D2 | keep; disconnect also clears gateway lines |
+| F `stale revision` (reducer takes any revision) | D2 | **replace**: ignore stale events |
+| F `stale revision` (draft comparison) | D3 | keep |
+| F `clean and dirty window` (four) | D3 | keep; multi-window Apply is reworked in D3 |
+
+Existing tests that already cover retained workflows and are not duplicated:
+
+| Existing test file | Owner |
+|---|---|
+| `test_prompt_snapshot.py`, `test_mvp_validation.py`, `test_operator_ux.py` | B1, A4 |
+| `test_pending_connection.py`, `test_disconnect.py`, `test_known_robots.py`, `test_naoqi_connect_retry.py` | B2, C1 |
+| `test_pipeline_lifecycle.py`, `test_browser_pipeline.py`, `test_browser_audio.py` | F1 deletes with the booth; browser path E1-E3 |
+| `test_dialog.py`, `test_speak_queue.py`, `test_robot_sit_action.py` | C3-C5 |
+| `test_autostart.py`, `test_armed_sync.py`, `test_standby_integration.py` | C2, C5 |
+| `test_event_stream.py` | D1, D2 |
+| frontend `e2e/live.spec.ts`, `offline.spec.ts`, `operator-workspace.spec.ts` | D2, D3 |
+| frontend `e2e/browser-audio.spec.ts` | E1-E3 |
+| frontend `e2e/llm-real.spec.ts` | E4 (cloud, not simulated) |
+
+## Assertions the migration will replace
+
+- Everything tagged **replace** above.
+- Any use of `runtime.transcript`, `picture.transcript`, `transcript.replaced` and `transcript.message` as the source of visible lines (B2, D2).
+- `runtime.sections_for` and `prompt_snapshot` as the way to read the applied scenario (B1).
+- `TestDriver` as the robot seam: C1 and C2 bind a real `Nao` device, so the driver may become a fake device on the same event contract. Keep the scripted exchange, change the seam.
+- Pipecat-specific tests (`test_pipeline_lifecycle.py`, `test_browser_pipeline.py`) are deleted with the booth in F1; they are not part of this baseline.
+
+## Known gaps
+
+- No physical NAO run and no live cloud run. Those belong to #503 and #499.
+- `e2e/offline.spec.ts` "all six screens" writes screenshots to `../.taste-skill/after/screens`, outside the frontend checkout. Running it creates that directory next to the checkout.
+- `uv run pytest` needs the `robot` and `browser` extras; with `--extra dev` alone `tests/test_robot_sit_action.py` fails at collection.

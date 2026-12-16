@@ -70,4 +70,5 @@ CI on Linux installs every extra. The Windows job checks the API-only environmen
 - [AGENTS.md](AGENTS.md): change boundaries and verification guidance.
 - [GLOSSARY.md](GLOSSARY.md): domain terms shared with the UI and Standby.
 - [Current behavior](docs/behavior.md): configuration, connection, speech, dialogs, and robot handoff.
+- [Migration baseline](docs/migration-baseline.md): workflow tests before the Zuruf migration, mapped to their owning tickets.
 - [ADR index](docs/adr/README.md): decision reasons and superseded history.
