@@ -1002,18 +1002,17 @@ class Runtime:
         with self.lock:
             if self.connection.state != "connected":
                 return
-            bridge_event = None
-            answering_event = None
-            if bridge and bridge_ready != self._bridge_ready:
+            # None is a state of its own (bridge: capture switched off), so a change to it is sent too.
+            bridge_changed = bridge and bridge_ready != self._bridge_ready
+            answering_changed = answering and autostart_answering != self._autostart_answering
+            if bridge_changed:
                 self._bridge_ready = bridge_ready
-                bridge_event = bridge_ready
-            if answering and autostart_answering != self._autostart_answering:
+            if answering_changed:
                 self._autostart_answering = autostart_answering
-                answering_event = autostart_answering
-        if bridge_event is not None:
-            self.hub.emit("bridge.changed", ready=bridge_event)
-        if answering_event is not None:
-            self.hub.emit("autostart.answering", answering=answering_event)
+        if bridge_changed:
+            self.hub.emit("bridge.changed", ready=bridge_ready)
+        if answering_changed:
+            self.hub.emit("autostart.answering", answering=autostart_answering)
 
     async def _start_conversation(self) -> bool:
         link = self._link_or_none()

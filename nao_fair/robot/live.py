@@ -1,4 +1,12 @@
-"""Live NAOqi session. The conversation path waits until the microphone bridge socket is up."""
+"""Live NAOqi session. The conversation path waits until the microphone bridge socket is up.
+
+The link owns NAOqi health, the attempted address, connection cancellation and the
+autostart lease. The microphone bridge is ``self.microphone``, a Zuruf audio source
+(``bridge_audio.NaoBridgeMicrophone``) that a Zuruf session reads and redials once a
+device is attached with ``attach_device`` (C2, vschroeter/Zuruf#489). Until then the
+old booth pipeline reads the bridge; both never read it at once, because the bridge
+gives its microphone to one laptop socket only.
+"""
 
 from __future__ import annotations
 
@@ -96,6 +104,9 @@ class LiveLink:
         self._accompanying = False
         self._accompanying_token: object | None = None
         self._motion_epoch = 0
+        self.microphone: Any = None
+        self._device: Any = None
+        self._bridge_ever_ready = False
 
     @classmethod
     async def open(
@@ -135,6 +146,7 @@ class LiveLink:
             link._bridge_port = bridge_port
             link._bridge_token = bridge_token
             link._address = address
+            link.open_microphone(applied)
             link._health = asyncio.create_task(link._watch_naoqi(), name="naoqi-health")
             await link.ensure_conversation()
             link._bridge_watch = asyncio.create_task(link._watch_bridge(), name="bridge-watch")
@@ -161,6 +173,7 @@ class LiveLink:
         if watch is not None:
             watch.cancel()
             await _quiet(watch)
+        await self._release_microphone()
         await self._stop_pipeline()
         nao = self.nao
         if nao is None:
@@ -290,6 +303,7 @@ class LiveLink:
 
         set_tts_word_replacements(self.runtime.replacement_pairs(applied))
         await self._prepare_audio(applied)
+        self.set_capture(bool(applied.microphone_enabled))
         async with self._pipeline_lock:
             await self._stop_pipeline()
             await self._ensure_conversation()
@@ -306,13 +320,27 @@ class LiveLink:
             await self.session.discard_context()
 
     def bridge_socket_open(self) -> bool:
+        if self._device is not None:
+            return self.microphone is not None and self.microphone.state == "ready"
         session = self.session
         transport = getattr(session, "_transport", None)
         client = getattr(transport, "_session", None)
         return bool(getattr(client, "is_connected", False))
 
     def bridge_readiness(self) -> bool | None:
-        """True once the socket is up. False when it is missing. None while the first dial is still open."""
+        """True once the socket is up. False when it is missing. None while the first dial is still open.
+
+        With an attached device: ``None`` also while capture is switched off, which is
+        no loss; ``False`` while the session redials a lost bridge.
+        """
+        if self._device is not None:
+            microphone = self.microphone
+            state = None if microphone is None else microphone.state
+            if state == "ready":
+                return True
+            if state in ("disabled", "closed") or (state == "connecting" and not self._bridge_ever_ready):
+                return None
+            return False
         if self.bridge_socket_open():
             self._bridge_seen = True
             self._bridge_failed = False
@@ -332,7 +360,7 @@ class LiveLink:
             await self._ensure_conversation()
 
     async def _ensure_conversation(self) -> None:
-        if self._closing:
+        if self._closing or self._device is not None:
             return
         task = self._task
         if task is not None and not task.done():
@@ -349,6 +377,102 @@ class LiveLink:
             self._bridge_token,
             self._address,
         )
+
+    # -- the microphone bridge as a Zuruf audio source
+
+    def open_microphone(self, applied: Applied) -> Any:
+        """The bridge source for this link's address. It dials only when it is read."""
+        from nao_fair.robot.bridge_audio import NaoBridgeMicrophone
+
+        if self.microphone is None:
+            self.microphone = NaoBridgeMicrophone(
+                self._address,
+                self._bridge_port,
+                self._bridge_token,
+                capture_enabled=bool(applied.microphone_enabled),
+                on_change=self._bridge_changed,
+            )
+        return self.microphone
+
+    def set_capture(self, enabled: bool) -> None:
+        """Operator switch: off closes the bridge socket without counting as a loss."""
+        microphone = self.microphone
+        if microphone is not None:
+            microphone.set_capture(enabled)
+
+    async def attach_device(self, device: Any) -> None:
+        """Hand the bridge to a Zuruf device whose ``microphone()`` is ``self.microphone``.
+
+        The C2 seam (vschroeter/Zuruf#489): call it from the device's ``start()``. The
+        booth pipeline stops first, so only the session's reader holds the bridge.
+        Zuruf then redials a lost bridge and makes the device unavailable meanwhile;
+        speech, gestures, Armed and the lease stay with this link. ``close()`` sets the
+        device unavailable, which ends a listening turn and the reading.
+        """
+        if self._closing:
+            raise RuntimeError("The robot link is closed.")
+        watch = self._bridge_watch
+        self._bridge_watch = None
+        if watch is not None:
+            watch.cancel()
+            await _quiet(watch)
+        async with self._pipeline_lock:
+            self._device = device
+            await self._stop_pipeline()
+        self._publish_bridge()
+
+    def detach_device(self, device: Any) -> None:
+        if self._device is device:
+            self._device = None
+
+    def _bridge_changed(self, state: str, detail: str) -> None:
+        if state == "ready":
+            self._bridge_ever_ready = True
+        elif state == "disabled":
+            # Switching capture back on is a first dial again, not a redial after a loss.
+            self._bridge_ever_ready = False
+        elif state == "lost":
+            # The detail never holds the URL, so the token stays out of the log.
+            logger.warning("Microphone bridge lost: %s", detail)
+        if self._device is not None:
+            self._publish_bridge()
+
+    def _publish_bridge(self) -> None:
+        if self._closing or self.runtime is None:
+            return
+        note = getattr(self.runtime, "note_services", None)
+        if note is not None:
+            note(bridge_ready=self.bridge_readiness(), bridge=True)
+
+    def bridge_status(self) -> dict:
+        """What the bridge last reported: state, reason, version and dropped chunks."""
+        microphone = self.microphone
+        if microphone is None:
+            return {"state": None, "detail": "", "version": None, "dropped_chunks": None}
+        return {
+            "state": microphone.state,
+            "detail": microphone.detail,
+            "version": microphone.bridge_version,
+            "dropped_chunks": microphone.dropped_chunks,
+        }
+
+    async def _release_microphone(self) -> None:
+        """Disconnect: the device goes unavailable, then the laptop socket closes.
+
+        The robot's bridge process keeps running. A dial to this address that
+        succeeds later is closed unread.
+        """
+        device, self._device = self._device, None
+        if device is not None:
+            try:
+                await asyncio.wait_for(
+                    device.set_available(False, "Der Roboter wurde getrennt."), timeout=3.0
+                )
+            except Exception:
+                logger.exception("Could not mark the robot device unavailable")
+        microphone = self.microphone
+        if microphone is not None:
+            microphone.close()
 
     async def _watch_bridge(self) -> None:
         try:
