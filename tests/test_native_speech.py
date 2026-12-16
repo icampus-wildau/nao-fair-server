@@ -17,7 +17,7 @@ from zuruf import Answer
 from nao_fair.models import Replacement
 from nao_fair.robot.live import LiveLink, SpeechFailed
 from nao_fair.speech_text import NaoSpeechText
-from session_support import FakeOpener, LiveRobot, conversation_tasks, run, until
+from session_support import FakeOpener, LiveRobot, conversation_tasks, lines, run, until
 
 FEEDBACK = ("Das habe ich nicht verstanden.", "Verbindung verloren. Versuch es gleich noch einmal.")
 
@@ -114,8 +114,17 @@ def speak_tasks() -> list[asyncio.Task]:
     return [t for t in asyncio.all_tasks() if t.get_name() == "zuruf-device-speak" and not t.done()]
 
 
+SCRIPTED = ("phrase", "dialog", "announcement")
+"""Sources of the robot's scripted lines, which enter the history too (#492)."""
+
+
 def answers(robot: LiveRobot) -> list[dict]:
-    return [m for m in robot.runtime._conversation.history() if m["role"] == "assistant"]
+    """The session's answers: assistant messages that are no scripted line."""
+    return [
+        m
+        for m in robot.runtime._conversation.history()
+        if m["role"] == "assistant" and m.get("source") not in SCRIPTED
+    ]
 
 
 async def settle(seconds: float = 0.6) -> None:
@@ -180,9 +189,11 @@ def test_normal_end_speaks_each_sentence_once_in_order_then_delivers(
             # Delivery came only after the last sentence had finished sounding.
             assert tts.posted[-1].ends <= delivered_at
             # Normalization only changed the spoken copy.
-            visitor, nao = robot.runtime.transcript
-            assert visitor["text"] == "Hallo NAO – wer bist du?"
-            assert nao["text"] == THREE
+            # The visible lines are the session history (D2, vschroeter/Zuruf#494).
+            assert lines(robot) == [
+                {"speaker": "visitor", "text": "Hallo NAO – wer bist du?"},
+                {"speaker": "nao", "text": THREE},
+            ]
             history = robot.runtime._conversation.history()
             assert history[0]["content"] == "Hallo NAO – wer bist du?"
             assert history[-1]["content"] == THREE

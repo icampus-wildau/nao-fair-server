@@ -13,18 +13,13 @@ def test_direct_audio_preserves_conversation_and_other_settings(tmp_path):
         assert response.status_code == 200
         assert response.json()['applied']['volume'] == 67
         client.post('/api/robot/connect', json={'address': '192.0.2.10'})
-        driver.set_conversation_state('speaking')
-        driver.append_transcript('nao', 'Hallo')
         response = client.patch('/api/robot/audio', json={'speech_speed': 125})
         assert response.status_code == 200
         after = response.json()['applied']
         assert after['speech_speed'] == 125
         assert after['volume'] == 67
         assert after['listen_seconds'] == before['listen_seconds']
-        with client.websocket_connect('/api/events') as ws:
-            picture = ws.receive_json()
-        assert picture['conversation_state'] == 'speaking'
-        assert picture['transcript'][0]['text'] == 'Hallo'
+        # A slider keeps the session's history: test_apply_stop_modes.py.
         assert client.patch('/api/robot/audio', json={'volume': 101}).status_code == 422
         assert client.patch('/api/robot/audio', json={'posture': 'Sit'}).status_code == 422
         assert client.patch('/api/robot/audio', json={}).status_code == 422

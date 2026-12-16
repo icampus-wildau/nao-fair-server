@@ -102,8 +102,9 @@ class Runtime:
             state="disconnected", address=None, name=None, failure=None
         )
         self.known_robots = store.load_known_robots()
+        # Internal only: windows read the display state and the lines from the operator
+        # channel (vschroeter/Zuruf#494); Fair uses it to refuse a message mid-answer.
         self.conversation_state = "idle"
-        self.transcript: list[dict[str, str]] = []
         self.applied = applied
         self.active_setup_id = active
         raw_snapshot = store.meta_get("prompt_snapshot")
@@ -127,7 +128,6 @@ class Runtime:
         self._prepare_project = prepare_project or (lambda project: project)
         self._conversation: Conversation | None = None
         self._conversation_task: asyncio.Task | None = None
-        self._mirrored: list[tuple[str, str]] = []
         # The operator channel follows the open session (vschroeter/Zuruf#493): listeners get
         # the session or None; windows see only an opaque id (`zuruf.session`, picture).
         self.session_listeners: list[Callable[[ZurufSession | None], None]] = []
@@ -176,8 +176,6 @@ class Runtime:
     def _picture_fields(self) -> dict:
         return {
             "connection": self.connection.model_dump(mode="json"),
-            "conversation_state": self.conversation_state,
-            "transcript": list(self.transcript),
             "zuruf_session": None if self.zuruf_session is None else dict(self.zuruf_session),
             "applied": self.applied.model_dump(mode="json"),
             "active_setup_id": self.active_setup_id,
@@ -189,9 +187,7 @@ class Runtime:
 
     def status(self) -> dict:
         with self.lock:
-            body = self.connection.model_dump(mode="json")
-            body["conversation_state"] = self.conversation_state
-            return body
+            return self.connection.model_dump(mode="json")
 
     def applied_view(self) -> dict:
         with self.lock:
@@ -243,7 +239,6 @@ class Runtime:
                     failure=str(exc),
                 )
                 self.conversation_state = "idle"
-                self._clear_transcript_locked()
                 self.hub.emit(
                     "connection.changed",
                     connection=self.connection.model_dump(mode="json"),
@@ -306,7 +301,8 @@ class Runtime:
             name = await self.driver.open(address)
             if not self._current(generation):
                 raise _Aborted()
-            return name, None
+            # Only the Playwright backend's driver has a link (and so a session).
+            return name, self.driver.open_link()
         from nao_fair.robot.probe import tcp_accepts
 
         reachable = False
@@ -352,14 +348,10 @@ class Runtime:
             self._touch = TouchClassifier()
             self._operator_disconnect = True
             address = self.connection.address
-            previous = self.conversation_state
             self.connection = Connection(
                 state="disconnected", address=address, name=None, failure=None
             )
             self.conversation_state = "idle"
-            self._clear_transcript_locked()
-            if previous != "idle":
-                self.hub.emit("conversation.state_changed", state="idle")
             self._autostart_synced = None
             self._bridge_ready = None
             self._autostart_answering = None
@@ -401,8 +393,6 @@ class Runtime:
                     state="disconnected", address=address, name=None, failure=message
                 )
                 self.conversation_state = "idle"
-                self._clear_transcript_locked()
-                self.hub.emit("conversation.state_changed", state="idle")
                 self._autostart_synced = None
                 self._bridge_ready = None
                 self._autostart_answering = None
@@ -422,20 +412,6 @@ class Runtime:
             return
         loop.create_task(go())
 
-    def driver_set_state(self, state: str) -> None:
-        if state not in ("idle", "listening", "thinking", "speaking"):
-            raise ValueError("unknown conversation state")
-        with self.lock:
-            self._require_connected_locked()
-            self._set_state_locked(state)
-
-    def driver_append_transcript(self, speaker: str, text: str) -> None:
-        if speaker not in ("visitor", "nao"):
-            raise ValueError("unknown speaker")
-        with self.lock:
-            self._require_connected_locked()
-            self._append_transcript_locked(speaker, text)
-
     def driver_press(self, sensor_id: str) -> None:
         if sensor_id not in SENSOR_IDS:
             raise ValueError("unknown sensor")
@@ -445,13 +421,6 @@ class Runtime:
                 "sensor.pressed", sensor_id=sensor_id, timestamp=_iso()
             )
 
-    def note_nao_line(self, text: str) -> None:
-        """A line the robot spoke outside the conversation (phrase, dialog line)."""
-        with self.lock:
-            if self.connection.state != "connected":
-                return
-            self._append_transcript_locked("nao", text)
-
     def note_state(self, state: str) -> None:
         """The robot speaks a scripted line while no session is open (no session events).
 
@@ -460,9 +429,9 @@ class Runtime:
         event can overwrite a state set here (vschroeter/Zuruf#492).
         """
         with self.lock:
-            if self.connection.state != "connected" or self.conversation_state == state:
+            if self.connection.state != "connected":
                 return
-            self._set_state_locked(state)
+            self.conversation_state = state
 
     def adopt_robot_armed(self, armed: bool) -> None:
         with self.lock:
@@ -535,35 +504,13 @@ class Runtime:
         if self.connection.state != "connected":
             raise RuntimeError("not connected")
 
-    def _set_state_locked(self, state: str) -> None:
-        self.conversation_state = state
-        self.hub.emit("conversation.state_changed", state=state)
-
-    def _append_transcript_locked(self, speaker: str, text: str) -> None:
-        from uuid import uuid4
-
-        line = {
-            "id": str(uuid4()),
-            "speaker": speaker,
-            "text": text,
-            "timestamp": _iso(),
-        }
-        self.transcript.append(line)
-        self.hub.emit("transcript.message", **line)
-
-    def _clear_transcript_locked(self) -> None:
-        self._mirrored = []
-        if not self.transcript:
-            return
-        self.transcript.clear()
-        self.hub.emit("transcript.replaced", lines=[])
-
     # -- the robot's conversation session (vschroeter/Zuruf#486)
     #
     # One Zuruf session per robot connection, opened after the link is up and closed
-    # before the link closes. Its events are the only source of the conversation
-    # state, the visible lines, idle reset and conversation errors; Zuruf runs the
-    # follow-up window and the history reset itself (`[session] history_reset_seconds`).
+    # before the link closes. Its events are the only source of the conversation state
+    # and conversation errors; Zuruf runs the follow-up window and the history reset
+    # itself (`[session] history_reset_seconds`). Windows read the display state and the
+    # lines from the operator channel, not from Fair (vschroeter/Zuruf#494, decision #478).
 
     def _begin_conversation_locked(self, link: Any) -> asyncio.Task | None:
         """Start opening the session for ``link`` unless one is open or opening."""
@@ -585,8 +532,11 @@ class Runtime:
             project = self._prepare_project(self.project(getattr(link, "robot_name", None) or None))
             with self.lock:
                 paused = input_pause(self.applied)
+            # The test driver's stand-in link brings its own device (nao_fair.test_driver).
+            own_device = getattr(link, "zuruf_device", None)
+            device = own_device() if own_device is not None else Nao(link)
             conversation = await Conversation.open(
-                self._open_session, project, self.credentials(), Nao(link), self._on_session_event,
+                self._open_session, project, self.credentials(), device, self._on_session_event,
                 input_pause=paused,
             )
         except Exception as exc:
@@ -601,7 +551,6 @@ class Runtime:
             current = self._conversation_task is task and self._link is link and not getattr(link, "_closing", False)
             if current:
                 self._conversation = conversation
-                self._mirrored = []
                 self._publish_session_locked(conversation.session)
         if not current:
             # Teardown came while the session opened: close it, nothing saw it.
@@ -614,7 +563,6 @@ class Runtime:
         with self.lock:
             conversation, self._conversation = self._conversation, None
             opening, self._conversation_task = self._conversation_task, None
-            self._mirrored = []
             if conversation is not None:
                 self._publish_session_locked(None)
         if opening is not None and not opening.done() and opening is not asyncio.current_task():
@@ -649,7 +597,6 @@ class Runtime:
             link = self._link
         await self._end_conversation()
         with self.lock:
-            self._clear_transcript_locked()
             if link is not None and self._link is link:
                 self._begin_conversation_locked(link)
 
@@ -672,40 +619,13 @@ class Runtime:
         with self.lock:
             if conversation is not self._conversation or self.connection.state != "connected":
                 return  # a closed or replaced session's late event
-            kind = event.kind
-            if kind == "history_cleared":
-                # Idle reset, stop phrase, clear: Zuruf forgot, so the lines go once.
-                self._clear_transcript_locked()
-            elif kind == "transcribed" and event.text.strip():
-                self._append_transcript_locked("visitor", event.text.strip())
-            else:
-                self._mirror_history_locked(conversation)
-            if kind == "error":
+            if event.kind == "error":
                 code = event.text
                 message = ERROR_MESSAGES.get(code, code)
                 if code == "input_paused" and conversation.input_pause:
                     message = conversation.input_pause  # the operator's own switch
                 self.hub.emit("action.failed", action="conversation", error=f"Gespräch: {message}")
-            state = str(event.display_state)
-            if state != self.conversation_state:
-                self._set_state_locked(state)
-
-    def _mirror_history_locked(self, conversation: Conversation) -> None:
-        """Show the user and assistant lines that entered Zuruf's history since last time."""
-        history = [
-            (str(message["role"]), str(message.get("content") or ""))
-            for message in conversation.history()
-            if message.get("role") in ("user", "assistant")
-        ]
-        seen = self._mirrored
-        overlap = min(len(history), len(seen))
-        # Zuruf drops the oldest turns at its ceiling: match our tail to its head.
-        while overlap and history[:overlap] != seen[len(seen) - overlap:]:
-            overlap -= 1
-        self._mirrored = history
-        for role, content in history[overlap:]:
-            if content.strip():
-                self._append_transcript_locked("visitor" if role == "user" else "nao", content.strip())
+            self.conversation_state = str(event.display_state)
 
     async def update_audio(self, patch: dict) -> dict:
         # Merge only the direct controls; keep conversation, history, context and other
@@ -795,10 +715,8 @@ class Runtime:
             conversation = None
         with self.lock:
             self._commit_applied_locked(candidate, snapshot, content)
-            if self.conversation_state != "idle":
-                self._set_state_locked("idle")
-            # Robot or language Apply forgets the conversation and its visible lines.
-            self._clear_transcript_locked()
+            # The session forgot the conversation (`history_cleared` to the windows).
+            self.conversation_state = "idle"
             view = self.applied_view_locked()
         if link is not None:
             await link.on_applied(candidate, screen)
@@ -1166,7 +1084,6 @@ class Runtime:
                     self._dialog_line_speaking = False
         if not spoke:
             return
-        self.note_nao_line(text)
         with self.lock:
             self.hub.emit("action.completed", action=action)
 
@@ -1195,7 +1112,6 @@ class Runtime:
         if text:
             if link is not None and hasattr(link, "speak_announcement"):
                 await link.speak_announcement(text)
-            self.note_nao_line(text)
         with self.lock:
             listen = self._listen_after_reset and epoch == self._dialog_epoch
             if listen:
@@ -1275,10 +1191,7 @@ class Runtime:
         """Open the activation gate for one turn; raises ``ApiError`` when none listens."""
         link = self._link_or_none()
         if link is None:
-            # The test driver's robot has no session; the picture just listens.
-            with self.lock:
-                self._set_state_locked("listening")
-            return
+            return  # the plain test driver's robot has no session
         conversation = await self._current_conversation()
         if conversation is None:
             raise ApiError(409, _NO_CONVERSATION)
@@ -1297,11 +1210,9 @@ class Runtime:
             conversation = self._conversation
         if conversation is not None:
             await conversation.stop(clear=clear)
-        with self.lock:
-            if clear:
-                self._clear_transcript_locked()
-            if conversation is None and self.conversation_state != "idle":
-                self._set_state_locked("idle")
+        if conversation is None:
+            with self.lock:
+                self.conversation_state = "idle"
 
     def _schedule(self, coro) -> None:
         loop = self._loop

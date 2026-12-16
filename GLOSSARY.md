@@ -179,8 +179,12 @@ The exchange retained by the model for the current conversation.
 _Avoid_: Transcript, history
 
 **Transcript**:
-Finished visitor and robot utterances retained in server memory for browser display.
+The lines of Zuruf's history that the operator windows show: finished visitor turns, the robot's answers, and its scripted lines (fixed phrases, dialog lines, reset announcements) with their source. Fair keeps no copy of its own.
 _Avoid_: Conversation context, history, log, interim
+
+**Scripted line**:
+Something the robot says on its own (fixed phrase, test speech, dialog line, reset announcement), spoken as Zuruf external speech; once its words started it enters the history as a robot line.
+_Avoid_: Answer
 
 **Microphone bridge**:
 The robot process that streams its front microphone to the laptop.

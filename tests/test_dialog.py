@@ -190,11 +190,10 @@ def test_a_dialog_test_speaks_the_applied_line_and_then_the_next_one(tmp_path):
         assert stored[1]["text"] == "Eine Frage"
         first = client.post("/api/interactions/dialog-test", json={"action": "dialog_next"})
         assert first.status_code == 200
-        assert app.state.runtime.transcript[-1]["text"] == "Erster Satz"
+        # Dialog lines are not conversation lines (decision #478; C5 #492 decides their history).
         assert app.state.runtime._dialog_position["line_id"] == "a"
         second = client.post("/api/interactions/dialog-test", json={"action": "dialog_next"})
         assert second.status_code == 200
-        assert app.state.runtime.transcript[-1]["text"] == "Zweiter Satz"
         assert app.state.runtime._dialog_position["line_id"] == "b"
 
 
@@ -278,7 +277,6 @@ def test_yield_drops_the_press_and_reset_clears_the_position_then_announces(tmp_
         assert reset.status_code == 200
         assert stub.calls[-2:] == ["hush", ("announcement", "Nochmal")]
         assert app.state.runtime._dialog_position is None
-        assert app.state.runtime.transcript[-1]["text"] == "Nochmal"
         quiet = client.post("/api/interactions/dialog-test", json={"action": "dialog_reset", "phrase": "   "})
         assert quiet.status_code == 200
         assert stub.calls[-1] == "hush"

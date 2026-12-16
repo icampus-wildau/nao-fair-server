@@ -13,7 +13,7 @@ import pytest
 from nao_fair.catalog import SENSOR_IDS
 from nao_fair.models import TriggerBinding, empty_gesture
 from nao_fair.robot.device import LOST_COLOR, PAUSED_COLOR, Nao
-from session_support import FakeOpener, HeldBackend, LiveRobot, run, until
+from session_support import FakeOpener, HeldBackend, LiveRobot, lines, run, until
 
 BUTTON_ATTR = {
     "front_head": "front_head",
@@ -246,11 +246,11 @@ def test_a_double_tap_runs_its_own_action_not_the_tap(tmp_path, monkeypatch):
             bind(robot, "left_hand", "tap", "start_conversation")
             bind(robot, "left_hand", "double_tap", "stop_and_clear")
             await robot.runtime.send_message("Hallo")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             await button(robot, "left_hand").tap()
             await asyncio.sleep(0.1)
             await button(robot, "left_hand").tap()
-            await until(lambda: robot.runtime.transcript == [])
+            await until(lambda: lines(robot) == [])
             await asyncio.sleep(0.6)
             assert robot.runtime.conversation_state == "idle"  # the tap's start never ran
 
@@ -285,12 +285,12 @@ def test_stop_keeps_the_lines_and_stop_and_clear_forgets(tmp_path, monkeypatch):
             bind(robot, "middle_head", "tap", "stop_conversation")
             bind(robot, "rear_head", "tap", "stop_and_clear")
             await robot.runtime.send_message("Hallo")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             await tap(robot, "middle_head")
             assert robot.runtime.conversation_state == "idle"
-            assert len(robot.runtime.transcript) == 2
+            assert len(lines(robot)) == 2
             await tap(robot, "rear_head")
-            assert robot.runtime.transcript == []
+            assert lines(robot) == []
             assert robot.runtime._conversation.history() == []
 
     run(scenario)
@@ -334,13 +334,13 @@ def test_the_stop_phrase_with_each_name_ends_a_listening_turn(tmp_path, monkeypa
             assert project.session.activation == "manual"
             assert project.session.barge_in is False  # voice never interrupts an answer
             await robot.runtime.send_message("Hallo")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             await robot.runtime.start_conversation()
             await until(lambda: robot.runtime.conversation_state == "listening")
             asked = len(backend.asked)
             await robot.runtime.send_message(f"{name} stopp")  # the same command matcher as speech
             await until(lambda: robot.runtime.conversation_state == "idle")
-            await until(lambda: robot.runtime.transcript == [])  # the spoken stop clears (#479)
+            await until(lambda: lines(robot) == [])  # the spoken stop clears (#479)
             assert len(backend.asked) == asked
 
     run(scenario)

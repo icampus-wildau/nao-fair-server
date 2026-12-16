@@ -6,10 +6,10 @@ from fastapi.testclient import TestClient
 
 from nao_fair.app import create_app
 from nao_fair.test_driver import TestDriver
-from session_support import LiveRobot, conversation_tasks, run, until
+from session_support import LiveRobot, conversation_tasks, lines, run, until
 
 
-def test_clean_end_from_speaking_clears_transcript(tmp_path) -> None:
+def test_clean_end_keeps_the_address_and_no_failure(tmp_path) -> None:
     driver = TestDriver(name="Milo")
     app = create_app(
         driver=driver,
@@ -19,9 +19,6 @@ def test_clean_end_from_speaking_clears_transcript(tmp_path) -> None:
     with TestClient(app) as client:
         connected = client.post("/api/robot/connect", json={"address": "192.0.2.10"})
         assert connected.status_code == 200
-        driver.set_conversation_state("speaking")
-        driver.append_transcript("visitor", "Frage")
-        driver.append_transcript("nao", "Antwort")
         driver.end_connection()
 
         with client.websocket_connect("/api/events") as ws:
@@ -32,11 +29,8 @@ def test_clean_end_from_speaking_clears_transcript(tmp_path) -> None:
             "name": None,
             "failure": None,
         }
-        assert picture["conversation_state"] == "idle"
-        assert picture["transcript"] == []
         status = client.get("/api/robot/status").json()
-        assert status["conversation_state"] == "idle"
-        assert status["failure"] is None
+        assert status["state"] == "disconnected" and status["failure"] is None
 
 
 def test_a_naoqi_drop_while_the_robot_speaks_ends_the_session_and_clears_the_picture(tmp_path, monkeypatch) -> None:
@@ -57,9 +51,9 @@ def test_a_naoqi_drop_while_the_robot_speaks_ends_the_session_and_clears_the_pic
             await until(lambda: robot.nao.closed)
             assert conversation.closed and robot.runtime._conversation is None
             assert robot.runtime.connection.failure == "NAOqi link dropped: Socket closed"
-            assert robot.runtime.conversation_state == "idle" and robot.runtime.transcript == []
+            assert robot.runtime.conversation_state == "idle" and lines(robot) == []
             queue, picture = robot.runtime.open_stream()
-            assert picture["conversation_state"] == "idle" and picture["transcript"] == []
+            assert picture["zuruf_session"] is None  # the windows drop their lines with it
             assert conversation_tasks() == []
 
     run(scenario)
@@ -86,8 +80,7 @@ def test_refused_connect_keeps_the_failure(tmp_path) -> None:
         assert picture["connection"]["failure"] == "connection refused"
         assert picture["connection"]["state"] == "disconnected"
         assert picture["connection"]["name"] is None
-        assert picture["conversation_state"] == "idle"
-        assert picture["transcript"] == []
+        assert picture["zuruf_session"] is None
 
 
 def test_unreachable_robot_is_a_failed_connect(tmp_path) -> None:

@@ -640,7 +640,7 @@ class LiveLink:
         normalized = await self._normalized(text)
         if self._closing or (current is not None and not current()):
             return False
-        async with self._scripted_line("dialog"):
+        async with self._scripted_line("dialog") as heard:
             token = self._begin_accompanying(delivery, motion)
             if delivery == "motion" and motion:
                 await self.stop_motion()
@@ -657,6 +657,7 @@ class LiveLink:
                 self._release_speaker(claim)
                 self._end_accompanying(token)
                 raise RuntimeError("could not start the line")
+            heard.text = text
             try:
                 await on_started()
                 await asyncio.wait_for(
@@ -724,22 +725,29 @@ class LiveLink:
             self._scripted_quiet.set()
 
     @contextlib.asynccontextmanager
-    async def _scripted_line(self, source: str) -> AsyncIterator[None]:
-        """Tell the session the robot speaks a line of its own, outside its history.
+    async def _scripted_line(self, source: str) -> AsyncIterator[_HeardLine]:
+        """Tell the session the robot speaks a line of its own; what sounded enters its history.
 
         With a session open, ``session.external_speech`` blocks audio turns (activation,
-        follow-up) while the line sounds and makes the display state ``speaking``; the
-        line stays out of Zuruf's history (``text=None``, decision B2). Without one the
-        runtime's state shows ``speaking`` itself while it was idle.
+        follow-up) while the line sounds and makes the display state ``speaking``. The
+        caller sets ``heard.text`` to the line as written once its words started (the
+        post); when the block ends that text enters Zuruf's history as an assistant line
+        with ``source`` (owner decision on vschroeter/Zuruf#492). NAOqi reports no word
+        progress, so a line cut after its post counts whole, like an answer's sentence in
+        progress; one cut or replaced before its post leaves nothing. Without a session
+        the runtime's state shows ``speaking`` itself while it was idle, and no history
+        takes the line.
         """
+        heard = _HeardLine()
         line = await self._enter_external_speech(source)
         held = False
         if line is None:
             held = self._hold_speaking_state()
         try:
-            yield
+            yield heard
         finally:
             if line is not None:
+                line.text = heard.text
                 await line.__aexit__(None, None, None)
             elif held:
                 self._release_speaking_state()
@@ -749,6 +757,7 @@ class LiveLink:
         if device is None or self._closing:
             return None
         try:
+            # No text until the words start: a line replaced before its post leaves none.
             line = device.session.external_speech(source=source, text=None)
             await line.__aenter__()
         except RuntimeError:  # not open in a session, or the session closes
@@ -901,7 +910,7 @@ class LiveLink:
                 return
         if not await self._wait_for_answer(epoch):
             return
-        async with self._scripted_line(source):
+        async with self._scripted_line(source) as heard:
             token = self._begin_accompanying(delivery, motion)
             if delivery == "motion" and motion:
                 self._start_line_motion(motion)
@@ -915,6 +924,7 @@ class LiveLink:
                 self._release_speaker(claim)
                 self._end_accompanying(token)
                 return
+            heard.text = text
             try:
                 await asyncio.wait_for(
                     QiCall.wait(future, self.nao.call_qi, lambda: self._closing),
@@ -925,7 +935,6 @@ class LiveLink:
             finally:
                 self._release_speaker(claim)
                 self._end_accompanying(token)
-        self.runtime.note_nao_line(text)
 
     def _discard_queued_locked(self) -> None:
         self._speech_epoch += 1
@@ -1115,6 +1124,13 @@ class _AnswerSentence:
 
     def __init__(self) -> None:
         self.cut = False
+
+
+class _HeardLine:
+    """What of a scripted line sounded: its text as written once posted, else ``None``."""
+
+    def __init__(self) -> None:
+        self.text: str | None = None
 
 
 class _QueuedSpeech:

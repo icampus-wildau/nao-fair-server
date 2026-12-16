@@ -33,7 +33,7 @@ cloud result from it.
 - Temporary SQLite and secrets file per test; `OPENAI_API_KEY` and `GLADIA_API_KEY` removed from the environment.
 - Three knowledge items in a fixed order, one optional local context, two TTS rules and two vocabulary terms (one disabled each), one dialog with a planning (`human`) line and a motion line, a disabled `speak` binding that keeps its action, an active dialog.
 - A second draft stored as scenario "Messe Tag 2" (other personality, no local context, one knowledge item) next to the first scenario "Messe Tag 1".
-- `TestDriver` is the fake NAOqi and event source. `ScriptedRobot` plays a fixed exchange through it (states, visitor and robot lines, a press). `record_events` collects hub events in order without sockets or timing.
+- `TestDriver(session=True)` is the fake NAOqi; its robot runs a real Zuruf session with fake STT and scripted answers (D2, vschroeter/Zuruf#494). `ScriptedRobot` plays a fixed exchange as typed turns of that session, and presses. The visible lines are the session's history (`session_support.lines`). `record_events` collects hub events in order without sockets or timing.
 - The frontend baseline feeds synthetic pictures and events to the pure `reduce` and draft functions; it opens no socket.
 
 ## Retained workflows and deliberate changes
@@ -48,8 +48,8 @@ Retained (assertions stay true after the migration):
 
 Deliberate changes (decided in #478 and the epic's "One conversation history"):
 
-- **Apply of robot or language clears the visible transcript.** Done in B3 (vschroeter/Zuruf#487): the server forgets the history and emits `transcript.replaced` with no lines once; the two server tests and the frontend test now assert that.
-- The visible transcript comes from the gateway history, not from a Fair transcript store and relay (D2). The `picture`/`transcript.*` event shapes change.
+- **Apply of robot or language clears the visible transcript.** Done in B3 (vschroeter/Zuruf#487): the server forgets the history; the two server tests and the frontend test assert that. Since D2 the windows learn it from Zuruf's `history_cleared`.
+- **The visible transcript comes from the gateway history**, not from a Fair transcript store and relay. Done in D2 (vschroeter/Zuruf#494): `conversation.state_changed`, `transcript.*` and the picture's `conversation_state`/`transcript` are removed; the server tests assert their absence.
 - Stale events are ignored in one place; today the frontend reducer takes any `config.applied`, including an older revision (D2).
 - The application hub is narrowed (D1); the `config.applied` event shape and the multi-window flow are reworked (D1, D3).
 
@@ -70,19 +70,19 @@ Fate: **keep** stays as is; **replace** is changed by the named ticket.
 | S `no_real_keys_in_the_fixture` | A1 | keep |
 | S `stale_revision_is_rejected_and_changes_nothing` | B3, D3 | keep |
 | S `every_window_receives_the_new_applied_state` | D1, D3 | replace event name and payload; keep "all windows see the new state" |
-| S `picture_after_reconnect_replaces_state` | D2 | replace: transcript from the gateway snapshot, not `picture.transcript` |
-| S `interactions_apply_keeps_conversation_and_transcript` | B3 | keep |
-| S `llm_apply_returns_to_idle_and_clears_the_transcript` | B3 | **inverted by B3**: transcript is cleared (one `transcript.replaced`); idle stays |
-| S `robot_apply_returns_to_idle_and_clears_the_transcript` | B3 | **inverted by B3**: transcript is cleared |
-| S `audio_sliders_keep_the_conversation` | B3 | keep |
-| S `normal_stop_keeps_the_transcript` | B3, C3 | keep; physical cancel is C3 |
-| S `stop_and_clear_interrupts_and_clears` | B3, C3 | keep; the `transcript.replaced` event goes with D2 |
-| S `dialog_reset_keeps_the_conversation` | C5 | keep |
-| S `disconnect_clears_lines_and_keeps_configuration` | B2, F3 | keep; `runtime.transcript` check moves to gateway history |
-| S `events_after_disconnect_are_refused` | B2, F3 | keep |
+| S `picture_after_reconnect_replaces_state` | D2 | **replaced by D2**: the picture has no `conversation_state`/`transcript`, it names `zuruf_session`; lines from the session history |
+| S `interactions_apply_keeps_conversation_and_transcript` | B3 | keep (same session, two lines in its history) |
+| S `llm_apply_returns_to_idle_and_clears_the_transcript` | B3, D2 | **inverted by B3**: history is cleared, idle; since D2 no relay event at all |
+| S `robot_apply_returns_to_idle_and_clears_the_transcript` | B3 | **inverted by B3**: history is cleared |
+| S `audio_sliders_keep_the_conversation` | B3 | keep (history) |
+| S `normal_stop_keeps_the_transcript` | B3, C3 | keep (history); physical cancel is C3 |
+| S `stop_and_clear_interrupts_and_clears` | B3, C3, D2 | keep (history); `transcript.replaced` removed in D2 |
+| S `dialog_reset_keeps_the_conversation` | C5 | keep (history) |
+| S `disconnect_clears_lines_and_keeps_configuration` | B2, F3, D2 | keep; the session ends (`zuruf.session` `null`), its lines with it |
+| S `events_after_disconnect_are_refused` | B2, F3, D2 | keep idea: a late press raises, a late event of the closed session is dropped (the driver's state/line injection is gone) |
 | S `hardware_commands_need_a_robot` | C1, C2 | keep |
 | S `refused_connection_keeps_the_failure` | C1 | keep |
-| S `fake_events_arrive_in_order` | A1, D1 | replace event names with D1's hub; keep ordering |
+| S `fake_events_arrive_in_order` | A1, D2 | **replaced by D2**: turns land in the history in order; the hub carries only the press |
 | F `transcript and Apply` (robot or language Apply) | B3, D2 | **inverted by B3**: `config.applied` plus the server's `transcript.replaced` empties the view; a slider's `config.applied` alone keeps the lines |
 | F other `transcript and Apply` tests | D2 | keep duplicate-id and snapshot-replacement rules |
 | F `interruption and disconnect` (four) | D2 | keep; disconnect also clears gateway lines |
@@ -111,7 +111,7 @@ Existing tests that already cover retained workflows and are not duplicated:
 - Everything tagged **replace** above.
 - Any use of `runtime.transcript`, `picture.transcript`, `transcript.replaced` and `transcript.message` as the source of visible lines (B2, D2).
 - `runtime.sections_for` and `prompt_snapshot` as the way to read the applied scenario (B1).
-- `TestDriver` as the robot seam: C1 and C2 bind a real `Nao` device, so the driver may become a fake device on the same event contract. Keep the scripted exchange, change the seam.
+- `TestDriver` as the robot seam: done in D2, the driver's `FakeLink` brings a text-only Zuruf device and the scripted exchange runs as session turns.
 - Pipecat-specific tests (`test_browser_pipeline.py`) are deleted with the booth in F1; they are not part of this baseline. B2 rewrote `test_pipeline_lifecycle.py` for the robot's Zuruf session.
 
 ## Known gaps

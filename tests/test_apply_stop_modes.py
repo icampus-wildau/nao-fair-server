@@ -15,7 +15,7 @@ from zuruf import SessionEvent, State
 
 from nao_fair.models import InteractionsDraft, RobotDraft
 from nao_fair.runtime import ApiError
-from session_support import FakeOpener, HeldBackend, LiveRobot, run, until
+from session_support import RELAY, FakeOpener, HeldBackend, LiveRobot, lines, run, until
 
 
 def robot_draft(runtime, **changes) -> dict:
@@ -44,9 +44,9 @@ def types(events: list[dict]) -> list[str]:
 
 async def converse(robot: LiveRobot, text: str = "Hallo") -> None:
     """One finished typed exchange: two lines, two history messages."""
-    before = len(robot.runtime.transcript)
+    before = len(lines(robot))
     await robot.runtime.send_message(text)
-    await until(lambda: len(robot.runtime.transcript) == before + 2)
+    await until(lambda: len(lines(robot)) == before + 2)
     await until(lambda: robot.runtime.conversation_state in ("idle", "listening"))
 
 
@@ -121,12 +121,13 @@ def test_robot_or_language_apply_switches_the_open_session_and_forgets(tmp_path,
             assert robot.runtime._conversation is conversation and not conversation.closed
             assert len(robot.opener.sessions) == 1
             assert conversation.history() == []
-            assert robot.runtime.transcript == []
+            assert lines(robot) == []
             assert robot.runtime.applied.revision == revision + 1
             await until(lambda: robot.runtime.conversation_state == "idle")
             events = robot.drain()
             assert "config.applied" in types(events)
-            assert types(events).count("transcript.replaced") == 1
+            # Windows learn of the forgotten lines from Zuruf (`history_cleared`), not Fair.
+            assert not set(types(events)) & set(RELAY)
             if state == "speaking":
                 assert speech["cancelled"] == 1  # the robot stopped talking
             if backend.hold is not None:
@@ -134,11 +135,11 @@ def test_robot_or_language_apply_switches_the_open_session_and_forgets(tmp_path,
             speech["hold"] = None
             # No follow-up window and no late line revives the old conversation.
             await asyncio.sleep(0.5)
-            assert robot.runtime.transcript == [] and conversation.history() == []
+            assert conversation.history() == []
             assert robot.runtime.conversation_state == "idle"
             # The next turn runs with the new configuration.
             await converse(robot, "Neu")
-            assert [line["text"] for line in robot.runtime.transcript][0] == "Neu"
+            assert [line["text"] for line in lines(robot)][0] == "Neu"
 
     run(scenario)
 
@@ -159,15 +160,14 @@ def test_a_failed_apply_changes_nothing_and_says_so(tmp_path, monkeypatch):
             assert "nicht übernommen" in failed.value.message
             assert robot.runtime.applied == before
             assert robot.runtime.store.load_runtime()[0] == stored
-            assert len(robot.runtime.transcript) == 2
-            assert len(robot.runtime._conversation.history()) == 2
+            assert len(lines(robot)) == 2
             events = robot.drain()
-            assert "config.applied" not in types(events) and "transcript.replaced" not in types(events)
+            assert "config.applied" not in types(events)
             assert [(item["action"]) for item in events if item["type"] == "action.failed"] == ["apply"]
             # The old configuration keeps answering.
             opener.break_services = False
             await converse(robot, "Noch da?")
-            assert len(robot.runtime.transcript) == 4
+            assert len(lines(robot)) == 4
 
     run(scenario)
 
@@ -193,7 +193,7 @@ def test_a_stale_revision_is_refused_before_any_side_effect(tmp_path, monkeypatc
             assert robot.runtime.applied == before
             assert robot.runtime._conversation.session.revision == session_revision
             assert robot.runtime.conversation_state == "listening"
-            assert len(robot.runtime.transcript) == 2
+            assert len(lines(robot)) == 2
             assert robot.drain() == []
 
     run(scenario)
@@ -259,9 +259,9 @@ def test_history_is_kept_or_forgotten_together_with_the_lines(tmp_path, monkeypa
             await asyncio.sleep(0.2)
             assert robot.runtime._conversation is conversation
             if forgets:
-                assert conversation.history() == [] and robot.runtime.transcript == []
+                assert lines(robot) == []
             else:
-                assert len(conversation.history()) == 2 and len(robot.runtime.transcript) == 2
+                assert len(lines(robot)) == 2
 
     run(scenario)
 
@@ -309,7 +309,7 @@ def test_stop_during_the_answer_interrupts_and_no_follow_up_opens(tmp_path, monk
             assert not [kind for kind, _ in seen if kind == "follow_up_opened"]
             assert speech["cancelled"] == 1
             assert robot.runtime.conversation_state == "idle"
-            assert (robot.runtime.transcript == []) is clear
+            assert (lines(robot) == []) is clear
 
     run(scenario)
 
@@ -327,7 +327,7 @@ def test_stop_closes_an_open_follow_up_window(tmp_path, monkeypatch):
                 await until(lambda: robot.runtime.conversation_state == "idle")
                 seen = _drain(events)
             assert ("follow_up_closed", "cancelled") in seen
-            assert len(robot.runtime.transcript) == 2  # a normal stop keeps the lines
+            assert len(lines(robot)) == 2  # a normal stop keeps the lines
 
     run(scenario)
 
@@ -363,8 +363,8 @@ def test_a_typed_message_is_a_text_turn_the_robot_answers_aloud(tmp_path, monkey
         async with LiveRobot(tmp_path, monkeypatch) as robot:
             await robot.connect()
             await robot.runtime.send_message("  Wo ist die Mensa?  ")
-            await until(lambda: len(robot.runtime.transcript) == 2)
-            assert robot.runtime.transcript[0]["text"] == "Wo ist die Mensa?"
+            await until(lambda: len(lines(robot)) == 2)
+            assert lines(robot)[0]["text"] == "Wo ist die Mensa?"
             assert robot.nao.said
             with pytest.raises(ApiError) as empty:
                 await robot.runtime.send_message("   ")
@@ -429,10 +429,13 @@ def test_model_off_is_transcription_only_and_keeps_the_microphone(tmp_path, monk
             conversation = robot.runtime._conversation
             assert conversation.device.input_state == "available"
             said = list(robot.nao.said)
-            await robot.runtime.send_message("Nur aufschreiben")
-            await until(lambda: len(robot.runtime.transcript) == 1)
+            with conversation.session.subscribe("transcribed") as transcribed:
+                await robot.runtime.send_message("Nur aufschreiben")
+                event = await asyncio.wait_for(transcribed.get(), 5)
             await asyncio.sleep(0.3)
-            assert [(line["speaker"], line["text"]) for line in robot.runtime.transcript] == [("visitor", "Nur aufschreiben")]
+            # Windows show it from the `transcribed` event; it never enters the history.
+            assert event.text.strip() == "Nur aufschreiben"
+            assert lines(robot) == []
             assert robot.nao.said == said  # no answer spoken
             await robot.runtime.start_conversation()  # voice turns still listen
             await until(lambda: robot.runtime.conversation_state == "listening")
@@ -481,7 +484,7 @@ def test_a_lost_stt_connection_never_becomes_a_line_or_a_turn(tmp_path, monkeypa
                 event = SessionEvent(kind=kind, state=State.READY, turn_id="t1", text=text, details=details)
                 robot.runtime._on_session_event(conversation, event)
             await asyncio.sleep(0.2)
-            assert robot.runtime.transcript == [] and submitted == []
+            assert lines(robot) == [] and submitted == []
             failures = [item for item in robot.drain() if item["type"] == "action.failed"]
             assert len(failures) == 1 and failures[0]["action"] == "conversation"
             assert robot.nao.said == []

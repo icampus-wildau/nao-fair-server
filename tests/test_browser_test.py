@@ -85,7 +85,6 @@ def test_a_start_opens_an_isolated_session_and_hands_out_a_bound_secret(fair):
         test = fair.runtime.browser_test
         assert not closed(test.session) and test.session is not fair.runtime._conversation
         assert fair.opener.projects[-1].assistant.name == "NAO"
-        assert fair.runtime.transcript == []
         # A fresh secret before a reconnect; still the same test.
         ws.send_json({"type": "secret"})
         again = receive(ws, "secret")["client_secret"]["value"]

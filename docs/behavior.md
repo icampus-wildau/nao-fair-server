@@ -159,23 +159,27 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
 - Known robots are server data: up to 15 successful addresses with reported
   names, newest first. Choosing an address does not connect; removing a known
   robot does not disconnect. A connection shows a robot name only while attached.
-- The four conversation states come from the backend. A disconnected app shows
-  Idle. Opening/reconnecting a browser receives a `picture` with connection,
-  applied configuration, conversation state, known robots, the running robot
-  session (`zuruf_session`) and finished transcript lines. Press flashes, drafts,
-  and secret values are not replayed. The two channels are in
-  [Operator channels](#operator-channels).
-- Transcript lives in server memory until D2 renders the gateway history. Disconnect,
-  a different robot, a cleared conversation (including Zuruf's idle reset), a robot or
-  LLM Apply, or restarting the server clears it; a browser reload
-  receives the retained lines. Stopping a conversation without clearing keeps it.
-  Fixed phrases and dialog lines are added by Fair and are not part of Zuruf's
-  history (C5), so an idle reset only happens after a conversation turn.
+- The four conversation states and the visible lines come from the robot's Zuruf
+  session over the operator channel (vschroeter/Zuruf#494). A disconnected app shows
+  Idle. Opening/reconnecting a browser receives a `picture` with connection, applied
+  configuration, known robots and the running robot session (`zuruf_session`); the
+  window then joins that session and gets its state, running turn and retained history
+  in `ready.snapshot`. Press flashes, drafts, and secret values are not replayed. The two
+  channels are in [Operator channels](#operator-channels).
+- The transcript is Zuruf's history; Fair keeps no copy. Disconnect, a different robot
+  (both end the session), a cleared conversation (including Zuruf's idle reset), a robot
+  or LLM Apply, or restarting the server clears it; a browser reload receives what Zuruf
+  still retains. Stopping a conversation without clearing keeps it. Fixed phrases, test
+  speech, dialog lines and reset announcements enter Zuruf's history as NAO lines with
+  their `source` once their words started (owner decision on #492, see
+  [One speaker](#one-speaker)), so the windows show them and the model knows what the
+  robot said; they are forgotten with the other lines.
 - Browser microphone tests run the applied project (assistant name NAO) in their own
   Zuruf session with its own history; the operator transcript stays untouched. They
   start only on operator action, permit one test at a time, and require no robot
   connection: a robot cannot connect while a test starts or runs. The deterministic
-  test driver is a separate mechanism used only by the test server.
+  test driver is a separate mechanism used only by the test server, whose robot runs a
+  real Zuruf session with fake services (`nao_fair/test_server.py`).
 - The browser test's owner is the window's WebSocket `/api/browser-test` (messages
   `starting`, `ready`, `secret`, `closed`, `error`; the page sends `secret` and
   `stop`). `ready` carries `calls_url` (`/api/browser-test/calls`, the Agents SDK's
@@ -207,33 +211,35 @@ Sources: `runtime.py`, `conversation.py`, `robot/device.py`, `robot/live.py`, `r
 ## Conversation transitions
 
 What each operator or robot action does to the robot's conversation (vschroeter/Zuruf#487).
-"State" is `conversation_state` (`idle`, `listening`, `thinking`, `speaking`); "lines" are
-the visible transcript lines and Zuruf's history together, which never differ. A frontend
-renders state from `conversation.state_changed` and lines from `transcript.message` and
-`transcript.replaced` only; it never clears lines on `config.applied` by itself.
+"State" is the session's `display_state` (`idle`, `listening`, `thinking`, `speaking`);
+"lines" are Zuruf's history (its user and assistant messages). A frontend renders both from
+the operator channel only (`zuruf-client`: `ready.snapshot` and session events, #494); it
+never clears lines on `config.applied` by itself. Events marked "operator" are Zuruf
+session events; the others are on Fair's channel.
 
 | Action (API) | From | Result | Events to the windows |
 |---|---|---|---|
-| Apply `robot` or `llm` (`POST /api/config/apply`) | any state | The open session switches at once, a running turn is interrupted (the robot stops talking), no follow-up window opens, history forgotten, then `idle`. Same session, no reconnect | `config.applied`, `conversation.state_changed` `idle` (if not idle), `transcript.replaced` `[]` (once, if there were lines) |
+| Apply `robot` or `llm` (`POST /api/config/apply`) | any state | The open session switches at once, a running turn is interrupted (the robot stops talking), no follow-up window opens, history forgotten, then `idle`. Same session, no reconnect | `config.applied`; operator: `interrupted` (if a turn ran), `configuration_applied`, `history_cleared` |
 | same, the session refuses the project | any state | HTTP 502, nothing changes: state, lines, stored and applied configuration stay | `action.failed` `apply` |
 | same, no open session (still opening, failed) | `idle` | Stored and published; the next session opens with it | as above |
 | any Apply with a stale `expected_revision` | any state | HTTP 409 before any change | none |
 | Apply `interactions` | any state | Mappings and dialog position only; state and lines stay | `config.applied` |
 | Volume/speed slider (`PATCH /api/robot/audio`) | any state | Hardware retuned and stored; state and lines stay | `config.applied` |
 | Load or save a scenario, save library text | any state | Drafts and library only | none for the conversation |
-| Start (`POST /api/conversation/start`, button) | `idle` | One voice turn: `listening` | `conversation.state_changed` |
+| Start (`POST /api/conversation/start`, button) | `idle` | One voice turn: `listening` | operator: display state `listening` |
 | same | `listening` | HTTP 409 "Das Gespräch läuft bereits." | none |
 | same, microphone or speech recognition off | `idle` | HTTP 409 "Das Mikrofon ist ausgeschaltet." / "Die Spracherkennung ist ausgeschaltet." | `action.failed` `conversation`, "Gespräch: Mikrofon aus" / "Gespräch: Spracherkennung aus" |
-| Typed message (`POST /api/conversation/message`) | `idle`, `listening` | A text turn (`submit_text`): `thinking`, `speaking`, then `idle` or the follow-up window | `transcript.message` visitor and NAO line |
+| Typed message (`POST /api/conversation/message`) | `idle`, `listening` | A text turn (`submit_text`): `thinking`, `speaking`, then `idle` or the follow-up window | operator: `transcript`, `committed`, `response…`, `delivery_completed` (visitor and NAO line) |
 | same | `thinking`, `speaking` | HTTP 409 "Bitte die laufende Antwort abwarten." | none |
-| same, model off (`llm_enabled = false`) | `idle` | Transcription only: the visitor line, no answer, nothing spoken | `transcript.message` visitor |
-| Stop (`POST /api/conversation/stop`, button) | any state | Interrupt, close a pending or open follow-up window: `idle`; lines stay | `conversation.state_changed` |
-| Stop and clear (`POST /api/conversation/stop-and-clear`, spoken stop) | any state | As stop, then history forgotten | as stop, `transcript.replaced` `[]` |
-| Stop speech (`POST /api/speech/stop`, `stop_speech` binding) | `thinking`, `speaking` | The answer is interrupted through the session (the robot stops, no next sentence, no follow-up window): `idle`; then queued phrases and any other speech stop. Lines keep the spoken part | `conversation.state_changed` |
+| same, model off (`llm_enabled = false`) | `idle` | Transcription only: the visitor line, no answer, nothing spoken; it never enters the history | operator: `transcribed` (a window shows it until the next snapshot) |
+| Stop (`POST /api/conversation/stop`, button) | any state | Interrupt, close a pending or open follow-up window: `idle`; lines stay | operator: `interrupted` (if a turn ran), display state `idle` |
+| Stop and clear (`POST /api/conversation/stop-and-clear`, spoken stop) | any state | As stop, then history forgotten | as stop, operator: `history_cleared` |
+| Stop speech (`POST /api/speech/stop`, `stop_speech` binding) | `thinking`, `speaking` | The answer is interrupted through the session (the robot stops, no next sentence, no follow-up window): `idle`; then queued phrases and any other speech stop. Lines keep the spoken part | operator: `interrupted`, display state `idle` |
 | same | `idle`, `listening` | The turn goes on; only phrases and dialog speech stop | none for the conversation |
-| Dialog reset | any state | A reply (thinking or speaking) is interrupted through the session, the announcement is spoken, then the robot listens again; lines stay | dialog events |
-| Dialog line (next, previous, repeat) | `thinking`, `speaking` | The reply is interrupted through the session (`interrupted`, not `device_error`), then the line speaks; lines keep the spoken part | dialog events |
-| Idle reset (`history_reset_seconds` without a turn) | `idle` | History forgotten | `transcript.replaced` `[]` |
+| Fixed phrase, test speech (`POST /api/speech/speak`) | any state | Waits for a running answer, then speaks; its text enters the history as a NAO line (`source` `phrase`) once its words started | operator: `external_speech_started`, `external_speech_ended` with the text |
+| Dialog reset | any state | A reply (thinking or speaking) is interrupted through the session, the announcement is spoken (a NAO line, `source` `announcement`), then the robot listens again; lines stay | dialog events; operator: `interrupted` (if a reply ran), `external_speech_…` |
+| Dialog line (next, previous, repeat) | any state | A reply (thinking or speaking) is interrupted through the session (`interrupted`, not `device_error`), then the line speaks and enters the history (`source` `dialog`); lines keep the spoken part | dialog events; operator: `interrupted` (if a reply ran), `external_speech_…` |
+| Idle reset (`history_reset_seconds` without a turn) | `idle` | History forgotten | operator: `history_cleared` (`idle`) |
 | A turn fails (no speech, lost STT connection, model error) | `listening`, `thinking` | `idle`; Zuruf's default failure phrase is spoken once per `cooldown_seconds` (10 s) through the robot; a lost STT connection never becomes a line or an answer | `action.failed` `conversation` |
 
 Service modes:
@@ -263,15 +269,16 @@ rest stays on Fair's channel.
 |---|---|---|
 | Protocol | Fair's JSON events with `sequence`, a `picture` first | [Zuruf's WebSocket protocol](https://github.com/vschroeter/Zuruf/blob/5eb870273281bb2599dc52a211768adfefc9bbca/docs/reference/websocket-protocol.md) version 1, `zuruf-client` |
 | Exists | always | only while the robot's session is open |
-| Carries | connection, known robots, applied configuration and revision, robot readiness (bridge, autostart), touch presses, dialog and action results (`action.completed`, `action.failed`), program install, which robot session runs (`zuruf.session`) | the session's state, display state, turns with revisions, follow-up, errors, presence, and on join a `ready.snapshot` with the running turn and the retained history |
+| Carries | connection, known robots, applied configuration and revision, robot readiness (bridge, autostart), touch presses, dialog and action results (`action.completed`, `action.failed`), program install, which robot session runs (`zuruf.session`) | the session's state, display state, turns with revisions, the robot's scripted lines (`external_speech_started`/`_ended`, history lines with `source` `phrase`, `dialog`, `announcement`), follow-up, errors, presence, and on join a `ready.snapshot` with the running turn and the retained history |
 | Roles | none | `control` or `watch` on `/api/zuruf`; `watch` only on `/api/zuruf/watch`; never `device` |
 | Mutations | Fair's HTTP routes, the one place for app actions | none from the app (see below) |
 
-Still on the Fair channel until D2 (vschroeter/Zuruf#494): the conversation relay
+Fair's channel carries no conversation (vschroeter/Zuruf#494): the former relay
 `conversation.state_changed`, `transcript.message`, `transcript.replaced` and the picture's
-`conversation_state` and `transcript`. **Removed in D2**, in the same change that renders
-them from `zuruf-client`. Fair keeps the state it needs for dispatch (toggle, Standby,
-dialog reset) internal.
+`conversation_state` and `transcript` are gone, and `GET /api/robot/status` no longer has
+`conversation_state`. Fair keeps the state it needs for dispatch (refusing a message
+mid-answer, toggle, Standby, dialog reset) internal. A session error still reaches Fair's
+channel as `action.failed` `conversation` (German text).
 
 Fair channel only, never on the operator channel: connections, configuration and drafts,
 dialog position, touch, Standby and Armed, the browser microphone test.
@@ -300,7 +307,7 @@ to localhost.
 
 **One place for app actions.** Start, stop, stop-and-clear, typed messages, Apply and
 dialog actions go through Fair's HTTP routes (`runtime.py` dispatch, the tables above), so
-one operator action is one session command and one transcript update. The operator app
+one operator action is one session command and one turn. The operator app
 joins as `control` but sends no `start`, `finish`, `text`, `say`, `interrupt`,
 `clear_history` or `command`: they would bypass Fair's checks (service modes, 409 rules,
 follow-up closing). A control client's `start`/`finish` works the robot's own microphone,
@@ -308,7 +315,8 @@ never a Realtime device; the browser test uses its own isolated session and devi
 activation (E1, vschroeter/Zuruf#496).
 
 Sources: `operator_gateway.py`, `runtime.py` (`session_listeners`, `zuruf.session`),
-`app.py`; tests in `test_event_stream.py`, `test_operator_ux.py`.
+`app.py`, `test_server.py` (the browser tests' robot session); tests in
+`test_event_stream.py`, `test_operator_ux.py`, `test_test_server.py`.
 
 ## Answer speech
 
@@ -362,8 +370,9 @@ ALTextToSpeech (vschroeter/Zuruf#490, decision #479).
 Accuracy of the history after a cut: it keeps the finished sentences and the sentence
 in progress, marked by Zuruf as cut off and only partly heard, however early the cut
 came. A sentence posted but cut before it sounded (post on the qi worker) still counts
-as in progress. A turn that ends with `device_error` keeps nothing. Fixed phrases and
-dialog lines are not in the history (C5).
+as in progress. A turn that ends with `device_error` keeps nothing. Fixed phrases,
+dialog lines and announcements enter the history as lines of their own (see
+[One speaker](#one-speaker)).
 
 Hardware measurements still due: the voice tail after `say` returns versus the 0.3 s
 follow-up delay (#292); characters per second at 50, 80, 100 and 400 % for the delivery
@@ -396,12 +405,23 @@ and reset announcements, all through the speech queue in `robot/live.py`.
 | anything | stop speech | the session interrupts its reply, then queued and sounding speech stops |
 
 - **Scripted lines are external speech.** With the session open, each scripted line
-  speaks inside `session.external_speech(source=..., text=None)` from just before its
-  post until its words ended (`source` is `phrase`, `dialog` or `announcement`): no
-  audio turn starts meanwhile (activation, follow-up window), the display state and the
-  eyes show `speaking`, and the line stays out of Zuruf's history; Fair's transcript
-  shows it as a NAO line. Without a session (still opening, failed) Fair shows
-  `speaking` itself while it was idle. A turn that already listens is left alone by
+  speaks inside `session.external_speech(source=..., text=...)` from just before its
+  post until its words ended (`source` is `phrase` for fixed phrases and test speech,
+  `dialog` or `announcement`): no audio turn starts meanwhile (activation, follow-up
+  window), and the display state and the eyes show `speaking`.
+- **Scripted lines are history** (owner decision on vschroeter/Zuruf#492, one history
+  #478). When the block ends, the line enters Zuruf's history as an assistant message
+  with its `source`, so every operator window shows it as a NAO line (`ready.snapshot`
+  and `external_speech_ended` with the text) and the model sees what the robot said.
+  The text is the line as written, not the robot's pronunciation copy. It is set when
+  the post succeeded: a line replaced, discarded or failing before its post leaves
+  nothing. NAOqi reports no word progress (see [Answer speech](#answer-speech)), so a
+  line cut after its post (stop speech, a dialog line, a reset, a timeout) counts whole,
+  as an answer's sentence in progress does. While a turn is unsettled Zuruf holds the
+  line and adds it after the turn. Stop-and-clear, the idle reset and a robot or
+  language Apply forget these lines like all others; stop and dialog reset keep them.
+  Without a session (still opening, failed) Fair shows `speaking` itself while it was
+  idle and no history takes the line. A turn that already listens is left alone by
   Zuruf.
 - **Position.** A dialog line asks, under the speech lock right before its post,
   whether a newer press or a reset replaced it; a replaced line says nothing and never

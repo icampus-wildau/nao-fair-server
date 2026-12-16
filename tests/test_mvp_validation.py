@@ -4,20 +4,18 @@ from nao_fair.app import create_app
 from nao_fair.test_driver import TestDriver
 
 
-def test_stop_and_clear_action_clears_transcript(tmp_path):
+def test_stop_and_clear_action_needs_a_robot(tmp_path):
     driver = TestDriver()
     app = create_app(driver=driver, db_path=tmp_path / "db", secrets_path=tmp_path / "secrets")
     with TestClient(app) as client:
         assert client.post("/api/conversation/stop-and-clear").status_code == 409
         client.post("/api/robot/connect", json={"address": "192.0.2.1"})
-        driver.set_conversation_state("speaking")
-        driver.append_transcript("visitor", "Hallo")
         response = client.post("/api/conversation/stop-and-clear")
         assert response.status_code == 200
         with client.websocket_connect("/api/events") as ws:
             picture = ws.receive_json()
-        assert picture["conversation_state"] == "idle"
-        assert picture["transcript"] == []
+        # The lines and the state are the operator channel's (vschroeter/Zuruf#494).
+        assert "conversation_state" not in picture and "transcript" not in picture
 
 
 def _robot_draft(applied: dict, **changes) -> dict:
@@ -30,13 +28,12 @@ def _robot_draft(applied: dict, **changes) -> dict:
 
 def test_apply_transitions_over_http(tmp_path):
     """vschroeter/Zuruf#487: the operator's Apply as the frontend sends it. Stale is 409 and
-    changes nothing; robot Apply returns to idle and clears; a slider keeps the lines."""
+    changes nothing; a slider and a robot Apply commit. What they keep or clear of the
+    conversation is the session's, tested in test_apply_stop_modes.py."""
     driver = TestDriver()
     app = create_app(driver=driver, db_path=tmp_path / "db", secrets_path=tmp_path / "secrets")
     with TestClient(app) as client:
         client.post("/api/robot/connect", json={"address": "192.0.2.1"})
-        driver.set_conversation_state("speaking")
-        driver.append_transcript("visitor", "Hallo")
         applied = client.get("/api/config/applied").json()["applied"]
 
         stale = client.post("/api/config/apply", json={
@@ -45,13 +42,12 @@ def test_apply_transitions_over_http(tmp_path):
         assert stale.status_code == 409
         with client.websocket_connect("/api/events") as ws:
             picture = ws.receive_json()
-        assert picture["conversation_state"] == "speaking" and len(picture["transcript"]) == 1
         assert picture["applied"]["revision"] == applied["revision"]
 
         assert client.patch("/api/robot/audio", json={"volume": 41}).status_code == 200
         with client.websocket_connect("/api/events") as ws:
             picture = ws.receive_json()
-        assert picture["conversation_state"] == "speaking" and len(picture["transcript"]) == 1
+        assert picture["applied"]["volume"] == 41
 
         applied = picture["applied"]
         done = client.post("/api/config/apply", json={
@@ -60,7 +56,6 @@ def test_apply_transitions_over_http(tmp_path):
         assert done.status_code == 200
         with client.websocket_connect("/api/events") as ws:
             picture = ws.receive_json()
-        assert picture["conversation_state"] == "idle" and picture["transcript"] == []
         assert picture["applied"]["microphone_enabled"] is False
 
 

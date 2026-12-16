@@ -6,7 +6,7 @@ from zuruf import State
 
 from nao_fair.app import create_app
 from nao_fair.test_driver import TestDriver
-from session_support import FakeOpener, LiveRobot, conversation_tasks, run, until
+from session_support import FakeOpener, LiveRobot, conversation_tasks, lines, run, until
 
 
 class DelayedDriver(TestDriver):
@@ -66,13 +66,12 @@ def test_switching_robots_replaces_the_session(tmp_path, monkeypatch):
             await robot.connect()
             first = robot.runtime._conversation
             await robot.runtime.send_message("Hallo")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             await robot.runtime.connect("localhost")
             await until(lambda: robot.runtime._conversation not in (None, first))
             assert first.closed and robot.naos[0].closed and not robot.naos[1].closed
             assert robot.runtime.connection.address == "localhost"
-            assert robot.runtime.transcript == []
-            assert robot.runtime._conversation.history() == []
+            assert lines(robot) == []
 
     run(scenario)
 

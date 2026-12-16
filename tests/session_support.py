@@ -154,6 +154,27 @@ class LiveRobot:
         return seen
 
 
+def lines(robot: Any) -> list[dict[str, str]]:
+    """The visible lines: the user and assistant messages of the open session's history.
+
+    Windows read them over the operator channel (vschroeter/Zuruf#494); Fair keeps no copy.
+    Without an open session there are none.
+    """
+    runtime = getattr(robot, "runtime", robot)
+    conversation = runtime._conversation
+    if conversation is None:
+        return []
+    return [
+        {"speaker": "visitor" if message["role"] == "user" else "nao", "text": str(message.get("content") or "").strip()}
+        for message in conversation.history()
+        if message.get("role") in ("user", "assistant")
+    ]
+
+
+RELAY = ("conversation.state_changed", "transcript.message", "transcript.replaced")
+"""Fair's former conversation relay; the hub must never emit these again."""
+
+
 async def until(ready: Callable[[], bool], timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     while not ready():

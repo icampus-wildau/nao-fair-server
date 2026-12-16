@@ -13,7 +13,7 @@ import asyncio
 import pytest
 
 from nao_fair.runtime import ApiError
-from session_support import FakeOpener, HeldBackend, LiveRobot, run, until
+from session_support import FakeOpener, HeldBackend, LiveRobot, lines, run, until
 
 
 def test_manual_message_starts_a_text_turn_and_runs_the_model(tmp_path, monkeypatch):
@@ -21,17 +21,22 @@ def test_manual_message_starts_a_text_turn_and_runs_the_model(tmp_path, monkeypa
         backend = HeldBackend()
         async with LiveRobot(tmp_path, monkeypatch, FakeOpener(backend=backend)) as robot:
             await robot.connect()
-            robot.drain()
-            await robot.runtime.send_message("Hallo NAO")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            seen = []
+            with robot.runtime._conversation.session.subscribe("state", "phase") as events:
+                await robot.runtime.send_message("Hallo NAO")
+                await until(lambda: len(lines(robot)) == 2)
+                while not events.empty():
+                    state = str(events.get_nowait().display_state)
+                    if not seen or seen[-1] != state:
+                        seen.append(state)
             assert backend.asked and "Hallo NAO" in backend.asked[-1]
-            assert [(line["speaker"], line["text"]) for line in robot.runtime.transcript] == [
+            assert [(line["speaker"], line["text"]) for line in lines(robot)] == [
                 ("visitor", "Hallo NAO"),
                 ("nao", "Okay."),
             ]
             assert robot.nao.said == ["Okay."]
-            states = [item["state"] for item in robot.drain() if item["type"] == "conversation.state_changed"]
-            assert states[:2] == ["thinking", "speaking"]
+            assert "thinking" in seen and "speaking" in seen
+            assert seen.index("thinking") < seen.index("speaking")
 
     run(scenario)
 
@@ -48,7 +53,7 @@ def test_a_second_message_while_the_robot_answers_is_refused(tmp_path, monkeypat
                 await robot.runtime.send_message("Noch eine Nachricht")
             assert refused.value.status == 409
             backend.hold.set()
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             assert len(backend.asked) == 1
 
     run(scenario)
@@ -60,10 +65,10 @@ def test_manual_stop_phrase_does_not_run_the_model_and_clears(tmp_path, monkeypa
         async with LiveRobot(tmp_path, monkeypatch, FakeOpener(backend=backend)) as robot:
             await robot.connect()
             await robot.runtime.send_message("Hallo")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             asked = len(backend.asked)
             await robot.runtime.send_message("NAO stopp")
-            await until(lambda: robot.runtime.transcript == [])
+            await until(lambda: lines(robot) == [])
             await asyncio.sleep(0.3)
             assert len(backend.asked) == asked  # a command, not a question
             assert robot.runtime._conversation.history() == []

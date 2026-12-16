@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from nao_fair.models import Dialog, DialogLine
 from session_support import FakeOpener, HeldBackend, LiveRobot, run, until
-from test_native_speech import THREE, DelayedTts, ScriptedBackend, answers, settle, speaking_robot
+from test_native_speech import SCRIPTED, THREE, DelayedTts, ScriptedBackend, answers, settle, speaking_robot
 
 SENTENCES = ["Erster Satz über NAO.", 'Zweiter Satz - mit "Zitat".', "Dritter Satz."]
 
@@ -36,24 +38,47 @@ def history_text(robot: LiveRobot) -> str:
     return " ".join(str(m.get("content") or "") for m in robot.runtime._conversation.history())
 
 
-def test_a_fixed_phrase_waits_for_the_answer_and_stays_out_of_the_history(tmp_path, monkeypatch):
+def scripted(robot: LiveRobot) -> list[tuple[str, str]]:
+    """The robot's scripted lines in the session history, as ``(source, text)``."""
+    return [
+        (m["source"], m["content"])
+        for m in robot.runtime._conversation.history()
+        if m["role"] == "assistant" and m.get("source") in SCRIPTED
+    ]
+
+
+def test_a_fixed_phrase_waits_for_the_answer_and_enters_the_history_once(tmp_path, monkeypatch):
     async def scenario():
         async with LiveRobot(tmp_path, monkeypatch, FakeOpener(backend=ScriptedBackend(THREE))) as robot:
             tts = DelayedTts(0.3)
             await speaking_robot(robot, tts)
             session = robot.runtime._conversation.session
-            with session.subscribe("external_speech_started") as lines:
+            with session.subscribe("external_speech_started", "external_speech_ended") as lines:
                 await robot.runtime.send_message("Erzähl etwas.")
                 await until(lambda: len(tts.posted) == 1)
                 await robot.runtime.speak("Hallo!", action_key="trigger:left_hand:tap")
-                line = await asyncio.wait_for(lines.get(), 1)
+                started = await asyncio.wait_for(lines.get(), 1)
+                ended = await asyncio.wait_for(lines.get(), 1)
             assert tts.said == [*SENTENCES, "Hallo!"]
             assert tts.overlaps == 0
-            assert line.source == "phrase"
-            assert "Hallo!" not in history_text(robot)
-            assert [m["content"] for m in answers(robot)] == [THREE]
+            assert started.source == "phrase" and ended.source == "phrase"
+            assert ended.text == "Hallo!"
             await until(lambda: robot.runtime.conversation_state == "idle")
-            assert robot.runtime.transcript[-1]["text"] == "Hallo!"  # Fair's line, B2
+            assert [m["content"] for m in answers(robot)] == [THREE]
+            assert scripted(robot) == [("phrase", "Hallo!")]  # once, after the answer
+            assert history_text(robot).endswith("Hallo!")
+
+    run(scenario)
+
+
+def test_a_scripted_line_enters_the_history_as_written_not_as_pronounced(tmp_path, monkeypatch):
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot:
+            tts = DelayedTts(0.1)
+            await speaking_robot(robot, tts)
+            await robot.runtime.speak('Hallo – das ist „NAO“…')
+            assert tts.said == ['Hallo - das ist "NAO"...']  # the robot's plain copy
+            assert scripted(robot) == [("phrase", "Hallo – das ist „NAO“…")]
 
     run(scenario)
 
@@ -81,7 +106,8 @@ def test_while_a_phrase_sounds_no_turn_listens_and_an_answer_waits_for_its_end(t
             assert tts.said == ["Willkommen am Stand!", "Okay."]
             assert tts.overlaps == 0 and tts.posted[1].started >= tts.posted[0].ends
             await until(lambda: robot.runtime.conversation_state == "idle")
-            assert "Willkommen" not in history_text(robot)
+            assert scripted(robot) == [("phrase", "Willkommen am Stand!")]
+            assert [m["content"] for m in answers(robot)] == ["Okay."]
 
     run(scenario)
 
@@ -121,7 +147,7 @@ def test_a_dialog_line_ends_the_answer_through_the_session_and_takes_the_speaker
             assert robot.runtime._dialog_position["line_id"] == "a"
             await settle(0.8)
             assert len(tts.posted) == 2 and tts.overlaps == 0  # the answer never goes on
-            assert "Erste Zeile" not in history_text(robot)
+            assert scripted(robot) == [("dialog", "Erste Zeile.")]
             assert "Erster Satz" in answers(robot)[0]["content"]  # its spoken part stays
 
     run(scenario)
@@ -150,6 +176,7 @@ def test_reset_while_thinking_drops_the_answer_announces_then_listens(tmp_path, 
             assert "Erste Frage" in history_text(robot)  # the conversation stays
             await settle(0.5)
             assert tts.said == ["Okay.", "Wir fangen von vorn an."] and tts.overlaps == 0
+            assert scripted(robot) == [("announcement", "Wir fangen von vorn an.")]
 
     run(scenario)
 
@@ -179,6 +206,7 @@ def test_reset_while_speaking_cuts_the_answer_and_listens_after_the_announcement
             assert len(tts.posted) == 3 and tts.overlaps == 0
             assert "Erzähl etwas." in history_text(robot)
             assert not session.external_speech_active
+            assert scripted(robot) == [("dialog", "Erste Zeile."), ("announcement", "Von vorn.")]
 
     run(scenario)
 
@@ -202,6 +230,8 @@ def test_reset_during_its_announcement_stops_and_repeats_it(tmp_path, monkeypatc
             assert tts.overlaps == 0
             assert robot.runtime._dialog_position is None
             assert robot.runtime.conversation_state == "idle"  # no reply was running
+            # The cut announcement had started (counts whole); the dropped phrase never did.
+            assert scripted(robot) == [("announcement", "Achtung."), ("announcement", "Achtung.")]
 
     run(scenario)
 
@@ -224,6 +254,7 @@ def test_a_line_replaced_before_it_starts_never_speaks_or_moves_the_cursor(tmp_p
             assert "Erste Zeile." not in tts.said
             assert robot.runtime._dialog_position is None
             assert tts.overlaps == 0
+            assert scripted(robot) == []  # nothing sounded, nothing in the history
 
     run(scenario)
 
@@ -247,7 +278,64 @@ def test_a_cut_line_finishing_late_keeps_the_newer_position_and_yield_ends_with_
             assert tts.posted[0].cut and tts.overlaps == 0
             assert robot.runtime._dialog_position["line_id"] == "b"
             assert not robot.runtime._dialog_line_speaking
+            # The cut line had started: NAOqi reports no word progress, so it counts whole.
+            # The dropped yield press never sounded and left nothing.
+            assert scripted(robot) == [("dialog", "Erste Zeile."), ("dialog", "Zweite Zeile.")]
             await robot.runtime.test_dialog("dialog_previous")
             assert robot.runtime._dialog_position["line_id"] == "a"
+
+    run(scenario)
+
+
+def test_a_line_that_cannot_start_leaves_nothing_in_the_history(tmp_path, monkeypatch):
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot:
+            tts = DelayedTts(0.1)
+            link = await speaking_robot(robot, tts)
+
+            async def no_post(normalized, delivery):
+                return None
+
+            link._post_say_locked = no_post
+            await robot.runtime.speak("Hallo!")
+            await settle(0.2)
+            assert scripted(robot) == []
+            assert not robot.runtime._conversation.session.external_speech_active
+
+    run(scenario)
+
+
+async def _stop_and_clear(robot: LiveRobot) -> None:
+    await robot.runtime.stop_and_clear()
+
+
+async def _robot_apply(robot: LiveRobot) -> None:
+    from test_apply_stop_modes import robot_draft
+
+    await robot.runtime.apply("robot", robot_draft(robot.runtime), robot.runtime.applied.revision)
+
+
+async def _stop(robot: LiveRobot) -> None:
+    await robot.runtime.stop_conversation()
+
+
+@pytest.mark.parametrize(
+    ("operation", "forgets"),
+    [(_stop_and_clear, True), (_robot_apply, True), (_stop, False)],
+    ids=["stop-and-clear", "robot-apply", "stop"],
+)
+def test_scripted_lines_are_kept_or_forgotten_like_the_other_lines(tmp_path, monkeypatch, operation, forgets):
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot:
+            tts = DelayedTts(0.1)
+            await speaking_robot(robot, tts)
+            use_dialog(robot)
+            await robot.runtime.speak("Hallo!")
+            await robot.runtime.test_dialog("dialog_next")
+            await until(lambda: len(scripted(robot)) == 2)
+            assert scripted(robot) == [("phrase", "Hallo!"), ("dialog", "Erste Zeile.")]
+            await operation(robot)
+            await settle(0.2)
+            assert scripted(robot) == ([] if forgets else [("phrase", "Hallo!"), ("dialog", "Erste Zeile.")])
 
     run(scenario)
