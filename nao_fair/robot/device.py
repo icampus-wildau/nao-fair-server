@@ -26,6 +26,8 @@ from zuruf import (
     ZurufDevice,
 )
 
+from nao_fair.robot.gestures import Gestures
+
 if TYPE_CHECKING:
     from nao_fair.robot.live import LiveLink
 
@@ -49,7 +51,7 @@ LOST_COLOR = 0xFF3300
 _EYE_TIMEOUT_SECS = 2.0
 
 
-class Nao(ZurufDevice):
+class Nao(Gestures, ZurufDevice):
     """One connected robot; opened in at most one session at a time."""
 
     def __init__(self, link: LiveLink) -> None:
