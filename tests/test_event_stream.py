@@ -7,7 +7,10 @@ from starlette.websockets import WebSocket
 
 from nao_fair.app import create_app, events
 from nao_fair.catalog import MOTIONS, SENSORS
+from nao_fair.operator_gateway import CLOSE_SESSION_ENDED, CLOSE_SHUTDOWN, WATCH_PATH
 from nao_fair.test_driver import TestDriver
+from operator_support import Window, refused_status, serving
+from session_support import LiveRobot, run, until
 
 
 def _robot_draft(applied: dict, **changes) -> dict:
@@ -234,3 +237,181 @@ def test_stop_and_clear_emits_transcript_replaced(tmp_path) -> None:
             replaced = ws.receive_json()
 
         assert replaced == {"type": "transcript.replaced", "sequence": 9, "lines": []}
+
+
+# --- The operator channel: Zuruf's control/watch protocol (vschroeter/Zuruf#493) ---------
+#
+# Simulated: fake NAOqi, fake bridge, Zuruf's fake STT and echo answers, a real uvicorn
+# socket. The Fair hub still relays lines and state until D2 (#494) removes the relay.
+
+
+def _hub_types(robot) -> list[str]:
+    return [event["type"] for event in robot.drain()]
+
+
+def _history(window: Window) -> list[tuple[str, str]]:
+    return [(item["role"], item["content"]) for item in window.ready["snapshot"]["history"]]
+
+
+def test_the_picture_names_no_session_without_a_robot(tmp_path) -> None:
+    app = create_app(
+        driver=TestDriver(name="Milo"),
+        db_path=tmp_path / "fair.sqlite",
+        secrets_path=tmp_path / "secrets.json",
+    )
+    with TestClient(app) as client:
+        with client.websocket_connect("/api/events") as ws:
+            assert ws.receive_json()["zuruf_session"] is None
+        # The test driver's robot runs no session: still none after connect.
+        client.post("/api/robot/connect", json={"address": "192.0.2.10"})
+        with client.websocket_connect("/api/events") as ws:
+            assert ws.receive_json()["zuruf_session"] is None
+
+
+def test_two_windows_join_and_one_action_is_one_command(tmp_path, monkeypatch) -> None:
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot, serving(robot.app) as port:
+            await robot.connect()
+            announced = [e for e in robot.drain() if e["type"] == "zuruf.session"]
+            assert announced == [
+                {"type": "zuruf.session", "sequence": announced[0]["sequence"],
+                 "session": robot.runtime.zuruf_session}
+            ]
+            queue, picture = robot.runtime.open_stream()
+            robot.runtime.hub.unsubscribe(queue)
+            assert picture["zuruf_session"] == robot.runtime.zuruf_session
+
+            first = await Window.join(port, "control", name="pult-1")
+            second = await Window.join(port, "watch", WATCH_PATH, name="pult-2")
+            assert first.ready["client"] == {"name": "pult-1", "role": "control"}
+            assert {c["name"] for c in second.ready["snapshot"]["clients"]} == {"pult-1", "pult-2"}
+            assert second.ready["snapshot"]["device"] is None  # the Nao is no protocol device
+
+            # One operator action through Fair's HTTP route: one session command.
+            await robot.runtime.send_message("Hallo")
+            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: robot.runtime.conversation_state in ("idle", "listening"))
+            for window in (first, second):
+                await window.drain()
+                accepted = [e for e in window.events() if e["kind"] == "transcript" and e["text"] == "Hallo"]
+                assert len(accepted) == 1
+                assert len({e["turn_id"] for e in window.events() if e["turn_id"]}) == 1
+            assert robot.nao.said == ["Du hast gesagt: Hallo"]  # echo answer, spoken once
+            assert [line["speaker"] for line in robot.runtime.transcript] == ["visitor", "nao"]
+            # Fair's relay (until D2) shows the same exchange once, too.
+            relayed = [(e["speaker"], e["text"]) for e in robot.drain() if e["type"] == "transcript.message"]
+            assert relayed == [("visitor", "Hallo"), ("nao", "Du hast gesagt: Hallo")]
+            # A third window that joins now gets the same, retained conversation.
+            third = await Window.join(port, "watch")
+            assert _history(third) == [("user", "Hallo"), ("assistant", "Du hast gesagt: Hallo")]
+            for window in (first, second, third):
+                await window.close()
+
+    run(scenario)
+
+
+def test_join_before_attachment_waits_for_the_session(tmp_path, monkeypatch) -> None:
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot, serving(robot.app) as port:
+            # No robot, no session: refused before the upgrade, zuruf-client retries.
+            assert await refused_status(port) == 503
+            assert await refused_status(port, WATCH_PATH) == 503
+            await robot.connect()
+            window = await Window.join(port, "control")
+            assert window.ready["snapshot"]["history"] == []
+            assert window.ready["snapshot"]["audio_source_available"] is True
+            await window.close()
+
+    run(scenario)
+
+
+def test_session_replacement_closes_old_windows_and_drops_stale_events(tmp_path, monkeypatch) -> None:
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot, serving(robot.app) as port:
+            await robot.connect()
+            old_id = robot.runtime.zuruf_session["id"]
+            window = await Window.join(port, "control")
+            await robot.runtime.send_message("Vorher")
+            await until(lambda: len(robot.runtime.transcript) == 2)
+            await window.drain()
+            robot.drain()
+
+            await robot.runtime.disconnect()
+            assert await window.closed_with() == CLOSE_SESSION_ENDED
+            assert robot.runtime.zuruf_session is None
+            assert [e["session"] for e in robot.drain() if e["type"] == "zuruf.session"] == [None]
+            assert await refused_status(port) == 503
+
+            await robot.connect()
+            new_id = robot.runtime.zuruf_session["id"]
+            assert new_id != old_id
+            rejoined = await Window.join(port, "control")
+            assert rejoined.ready["snapshot"]["history"] == []
+            await robot.runtime.send_message("Nachher")
+            await until(lambda: len(robot.runtime.transcript) == 2)
+            await rejoined.drain()
+            texts = {e["text"] for e in rejoined.events("transcript")}
+            assert "Nachher" in texts and "Vorher" not in texts
+            # The old window saw nothing of the new session.
+            assert not any(e.get("text") == "Nachher" for e in window.messages)
+            await rejoined.close()
+
+    run(scenario)
+
+
+def test_a_language_apply_keeps_the_windows_joined_and_clears_their_history(tmp_path, monkeypatch) -> None:
+    from test_apply_stop_modes import llm_draft
+
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot, serving(robot.app) as port:
+            await robot.connect()
+            session_id = robot.runtime.zuruf_session
+            await robot.runtime.send_message("Hallo")
+            await until(lambda: len(robot.runtime.transcript) == 2)
+            window = await Window.join(port, "watch")
+            assert len(window.ready["snapshot"]["history"]) == 2
+            await robot.runtime.apply("llm", llm_draft(robot.runtime), robot.runtime.applied.revision)
+            await window.read_until(lambda m: m["type"] == "event" and m["kind"] == "history_cleared")
+            assert robot.runtime.zuruf_session == session_id  # the same session runs on
+            rejoined = await Window.join(port, "watch")
+            assert rejoined.ready["snapshot"]["history"] == []
+            for each in (window, rejoined):
+                await each.close()
+
+    run(scenario)
+
+
+def test_disconnecting_an_operator_leaves_the_robot_alive(tmp_path, monkeypatch) -> None:
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot, serving(robot.app) as port:
+            await robot.connect()
+            conversation = robot.runtime._conversation
+            await robot.runtime.send_message("Bleib da")
+            await until(lambda: len(robot.runtime.transcript) == 2)
+            window = await Window.join(port, "control")
+            await window.close()
+            # Longer than Zuruf's 5 s grace for a session's last participant.
+            await asyncio.sleep(5.5)
+            assert robot.runtime.connection.state == "connected"
+            assert robot.runtime._conversation is conversation and not conversation.closed
+            assert len(conversation.history()) == 2 and len(robot.runtime.transcript) == 2
+            await robot.runtime.send_message("Noch da?")
+            await until(lambda: len(robot.runtime.transcript) == 4)
+
+    run(scenario)
+
+
+def test_shutdown_closes_the_operator_windows(tmp_path, monkeypatch) -> None:
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot, serving(robot.app) as port:
+            await robot.connect()
+            conversation = robot.runtime._conversation
+            window = await Window.join(port, "watch")
+            # The app's lifespan order: the operator channel first, then the runtime.
+            await robot.app.state.operator.shutdown()
+            assert await window.closed_with() == CLOSE_SHUTDOWN
+            assert await refused_status(port) == 503
+            await robot.runtime.shutdown()
+            assert conversation.closed
+
+    run(scenario)

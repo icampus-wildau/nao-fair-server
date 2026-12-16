@@ -346,6 +346,8 @@ def test_start_while_listening_is_refused(tmp_path, monkeypatch):
             await robot.connect()
             await robot.runtime.start_conversation()
             await until(lambda: robot.runtime.conversation_state == "listening")
+            # A turn may listen before the first bridge dial is up; this case is about a running turn.
+            await until(lambda: robot.links[-1].bridge_socket_open())
             with pytest.raises(ApiError) as refused:
                 await robot.runtime.start_conversation()
             assert (refused.value.status, refused.value.message) == (409, "Das Gespräch läuft bereits.")

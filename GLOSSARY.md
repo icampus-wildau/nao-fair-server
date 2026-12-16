@@ -30,6 +30,14 @@ _Avoid_: Robot name, known robot
 A successfully connected robot address remembered together with the name that robot reported.
 _Avoid_: History, favorite, remembered address
 
+**Fair channel**:
+The app's own event socket (`/api/events`) with the picture and Fair's events: connection, applied configuration, robot readiness, touch, actions and which robot session runs.
+_Avoid_: Zuruf channel, transcript store
+
+**Operator channel**:
+Zuruf's control/watch protocol on the robot's session (`/api/zuruf`, watch-only `/api/zuruf/watch`): conversation state, turns and the retained history.
+_Avoid_: Device connection, Fair channel
+
 ## Secrets
 
 **Operator secret**:
