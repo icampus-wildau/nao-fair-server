@@ -16,8 +16,9 @@ For domain changes, read [GLOSSARY.md](GLOSSARY.md) and the affected section of
 - `touch.py` and `dialog.py` have Python 2.7 counterparts in
   `nao-fair-autostart`. Assignment changes also affect `robot/autostart.py` and
   the robot's `contract.py`, `engine.py`, and `service.py`.
-- Built-in defaults in `seed.py`, `defaults.py`, and `booth/config.py` affect new
-  databases only. Use temporary test data to verify them;
+- Built-in defaults in `seed.py` and `defaults.py` affect new databases only;
+  `booth/config.py` is the old pipeline's own config. Setting ranges live only in
+  `catalog.py` (`TIMING_RANGES`, `GLADIA_REGIONS`, `LANGUAGE_PATTERN`). Use temporary test data to verify them;
   preserve the operator's `data/` directory and secrets.
 - `active_setup_id`, legacy preset/setup models, and store methods remain for
   compatibility. The current API exposes scenarios; these names are not a reason

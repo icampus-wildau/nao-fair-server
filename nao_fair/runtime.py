@@ -47,7 +47,8 @@ def _validation_message(exc: ValidationError) -> str:
     parts = []
     for err in exc.errors():
         loc = ".".join(str(item) for item in err["loc"])
-        parts.append(f"{loc}: {err['msg']}" if loc else err["msg"])
+        message = err["msg"].removeprefix("Value error, ")
+        parts.append(f"{loc}: {message}" if loc else message)
     return "; ".join(parts)
 
 

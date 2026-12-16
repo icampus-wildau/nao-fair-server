@@ -2,11 +2,67 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import re
+from functools import partial
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
-from nao_fair.catalog import BINDING_MOTIONS, SENSOR_IDS, TIMING_RANGES
+from nao_fair.catalog import (
+    BINDING_MOTIONS,
+    GLADIA_REGIONS,
+    LANGUAGE_PATTERN,
+    SENSOR_IDS,
+    TIMING_RANGES,
+)
+
+
+def _number(name: str, value: object) -> object:
+    """Reject a value outside the catalog range; the message names the range, never clamps."""
+    spec = TIMING_RANGES[name]
+    low, high = spec["min"], spec["max"]
+    unit = f"{low:g} to {high:g} seconds"
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"must be a number from {unit}")
+    if spec.get("integer") and not isinstance(value, int):
+        raise ValueError(f"must be a whole number from {unit}")
+    if not low <= value <= high:
+        raise ValueError(f"must be from {unit}")
+    return value
+
+
+def _region(value: str) -> str:
+    if value not in GLADIA_REGIONS:
+        raise ValueError(f"must be one of {', '.join(GLADIA_REGIONS)}")
+    return value
+
+
+def _language(value: str) -> str:
+    if not re.fullmatch(LANGUAGE_PATTERN, value):
+        raise ValueError("must be a two-letter lowercase language code such as de")
+    return value
+
+
+def _ranged(name: str, kind: type) -> object:
+    return Annotated[kind, BeforeValidator(partial(_number, name))]
+
+
+ListeningSeconds = _ranged("listening_timeout_secs", float)
+ContextResetSeconds = _ranged("context_reset_timeout_secs", float)
+ThinkingSeconds = _ranged("thinking_timeout_secs", float)
+UnmuteSeconds = _ranged("unmute_delay_secs", float)
+EndpointingSeconds = _ranged("gladia_endpointing", float)
+MaxUtteranceSeconds = _ranged("gladia_max_utterance_secs", int)
+GladiaRegion = Annotated[str, AfterValidator(_region)]
+LanguageCode = Annotated[str, AfterValidator(_language)]
 
 ActionName = Literal[
     "speak",
@@ -217,23 +273,23 @@ class Applied(ApiModel):
     revision: int = Field(ge=1)
     volume: int = Field(ge=0, le=100)
     speech_speed: int = Field(ge=50, le=400)
-    tts_language: str = Field(min_length=1)
+    tts_language: LanguageCode
     posture: PostureName
     microphone_enabled: bool
     stt_enabled: bool
     llm_enabled: bool
-    listening_timeout_secs: float
-    context_reset_timeout_secs: float
-    thinking_timeout_secs: float
-    unmute_delay_secs: float
+    listening_timeout_secs: ListeningSeconds
+    context_reset_timeout_secs: ContextResetSeconds
+    thinking_timeout_secs: ThinkingSeconds
+    unmute_delay_secs: UnmuteSeconds
     llm_model: str = Field(min_length=1)
-    temperature: float | None = None
-    max_tokens: int | None = None
-    gladia_region: str = Field(min_length=1)
-    gladia_endpointing: float
-    gladia_max_utterance_secs: float
+    temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
+    max_tokens: int | None = Field(default=None, ge=1, le=128000)
+    gladia_region: GladiaRegion
+    gladia_endpointing: EndpointingSeconds
+    gladia_max_utterance_secs: MaxUtteranceSeconds
     gladia_audio_enhancer: bool
-    gladia_language: str = Field(min_length=1)
+    gladia_language: LanguageCode
     system_prompt_id: str = Field(min_length=1)
     knowledge_ids: list[str]
     local_context_id: str | None = Field(default=None, min_length=1)
@@ -247,18 +303,6 @@ class Applied(ApiModel):
 
     @model_validator(mode="after")
     def check_ranges(self) -> Applied:
-        for name, bounds in TIMING_RANGES.items():
-            value = getattr(self, name)
-            if value < bounds["min"] or value > bounds["max"]:
-                raise ValueError(f"{name} is outside {bounds['min']}..{bounds['max']}")
-        if self.gladia_endpointing <= 0 or self.gladia_endpointing > 10:
-            raise ValueError("gladia_endpointing is outside 0..10")
-        if not 1 <= self.gladia_max_utterance_secs <= 120:
-            raise ValueError("gladia_max_utterance_secs is outside 1..120")
-        if self.temperature is not None and not 0 <= self.temperature <= 2:
-            raise ValueError("temperature is outside 0..2")
-        if self.max_tokens is not None and not 1 <= self.max_tokens <= 128000:
-            raise ValueError("max_tokens is outside 1..128000")
         if set(self.triggers) != set(SENSOR_IDS):
             raise ValueError("triggers must contain the seven sensors")
         check_dialogs(self.dialogs, self.active_dialog_id)
@@ -296,26 +340,26 @@ class AudioUpdate(ApiModel):
 class RobotDraft(ApiModel):
     volume: int = Field(ge=0, le=100)
     speech_speed: int = Field(ge=50, le=400)
-    tts_language: str = Field(min_length=1)
+    tts_language: LanguageCode
     posture: PostureName
     microphone_enabled: bool
     stt_enabled: bool
     llm_enabled: bool
-    listening_timeout_secs: float
-    context_reset_timeout_secs: float
-    thinking_timeout_secs: float
-    unmute_delay_secs: float
+    listening_timeout_secs: ListeningSeconds
+    context_reset_timeout_secs: ContextResetSeconds
+    thinking_timeout_secs: ThinkingSeconds
+    unmute_delay_secs: UnmuteSeconds
 
 
 class LlmDraft(ApiModel):
     llm_model: str = Field(min_length=1)
-    temperature: float | None = None
-    max_tokens: int | None = None
-    gladia_region: str = Field(min_length=1)
-    gladia_endpointing: float
-    gladia_max_utterance_secs: float
+    temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
+    max_tokens: int | None = Field(default=None, ge=1, le=128000)
+    gladia_region: GladiaRegion
+    gladia_endpointing: EndpointingSeconds
+    gladia_max_utterance_secs: MaxUtteranceSeconds
     gladia_audio_enhancer: bool
-    gladia_language: str = Field(min_length=1)
+    gladia_language: LanguageCode
     system_prompt_id: str = Field(min_length=1)
     knowledge_ids: list[str]
     local_context_id: str | None = Field(default=None, min_length=1)

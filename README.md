@@ -46,7 +46,7 @@ prompt, and a short, friendly personality. Knowledge, local context, pronunciati
 rules, recognition vocabulary, dialogs, scenarios, and sensor actions start empty.
 Local context is optional. Edit and apply content through the app/API; existing
 databases retain their configuration when the server is updated. Defaults live
-in `nao_fair/defaults.py`, `nao_fair/booth/config.py`, and `nao_fair/seed.py`;
+in `nao_fair/defaults.py` and `nao_fair/seed.py`;
 no external config or prompt files are needed.
 
 To serve the app from this process, build [nao-fair-frontend](https://github.com/icampus-wildau/nao-fair-frontend) and set `NAO_FAIR_FRONTEND_DIR` to its `dist` directory. The default is `../nao-fair-frontend/dist`. Without that build, the API still starts. For live frontend updates, run `pnpm run dev` in the frontend checkout and open [http://127.0.0.1:5173](http://127.0.0.1:5173). From a [nao-fair](https://github.com/icampus-wildau/nao-fair) checkout, `./start-nao-fair.sh` and `./start-nao-fair-dev.sh` do this.

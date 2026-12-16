@@ -38,6 +38,36 @@ with a notice; a clean draft follows the new state. Studio applies language and
 interactions through their separate API calls, so a combined Studio Apply is not
 one atomic request.
 
+### Settings contract
+
+One table, `catalog.TIMING_RANGES`, with `GLADIA_REGIONS` and `LANGUAGE_PATTERN`,
+defines the limits for the server models, scenario save, Apply and the Studio. The
+server publishes them with `/api/robot/capabilities` (`timing_ranges`,
+`gladia_regions`, `language_pattern`); the Studio takes its input limits and
+checks from there. They lie inside what Zuruf (pinned commit 4ce121b5) accepts, so a
+valid applied configuration never fails when it is later mapped to a Zuruf overlay.
+Nothing is clamped: an invalid value is a HTTP 422 whose message names the field
+and the range, returned before any applied state, session or stored row changes.
+Messages carry no submitted value, so they cannot echo a key.
+
+| Field | Accepted | Zuruf name and range |
+|---|---|---|
+| `listening_timeout_secs` | 0.1 to 60 s | `[session] listen_seconds`, above 0 to 60 |
+| `unmute_delay_secs` | 0 to 2 s | `[session] follow_up_delay_seconds`, 0 to 2 |
+| `context_reset_timeout_secs` | 1 to 3600 s | `history_reset_seconds`, 0 to 86400 |
+| `thinking_timeout_secs` | 1 to 180 s | `response_timeout_seconds`, above 0 to 300 |
+| `gladia_region` | `eu-west`, `us-west` | `[services.stt.options] region` |
+| `gladia_endpointing` | 0.01 to 10 s | `endpointing_seconds` |
+| `gladia_max_utterance_secs` | whole number 5 to 60 s (no `10.0`, no `10.5`) | `max_utterance_seconds` |
+| `gladia_language`, `tts_language` | two lowercase letters, e.g. `de` | `language` (ISO 639-1) |
+| `temperature`, `max_tokens` | 0 to 2; whole number 1 to 128000 | model options |
+
+The field names stay while the booth pipeline reads them; the move to Zuruf's names
+comes with its replacement. Zuruf's cross-field rule (`listen_seconds` below
+`max_input_seconds`, default 120 s) holds for every accepted value. Data written
+under older, wider ranges (for example region `eu` or 120 s utterances) is not
+upgraded: an old database is recreated.
+
 Old preset/setup tables and `active_setup_id` remain for compatibility. Existing
 setups are migrated to scenarios by `store.py`/`scenarios.py`; current CRUD is
 `/api/scenarios`. There is no setup-activation route.
@@ -170,8 +200,8 @@ Sources: `robot/autostart.py`, `robot/live.py`, autostart `contract.py`, `engine
   dialogs, scenarios, and gesture actions start empty. A local context selection
   can be `null`; composition skips it and reference validation checks it only
   when selected. System prompt and personality remain required.
-- `seed.py` initializes once, using prompt constants from `defaults.py` and
-  settings from `booth/config.py`. Existing databases retain their content and
+- `seed.py` initializes once, using the prompt and settings constants of
+  `defaults.py`; it does not import the booth. Existing databases retain their content and
   applied state; changing defaults only affects new databases. There is no server
   `config.toml`, prompt-file loading, or `NAO_FAIR_CONFIG`/`NAO_FAIR_PROMPTS` override.
   Use the operator UI/API for persisted configuration; process settings remain
@@ -186,5 +216,5 @@ Sources: `robot/autostart.py`, `robot/live.py`, autostart `contract.py`, `engine
   networking with that same binding. Deployment reasons are in the wrapper's
   [Docker ADR](https://github.com/icampus-wildau/nao-fair/blob/main/docs/adr/0002-production-docker-host-network.md).
 
-Sources: `seed.py`, `defaults.py`, `booth/config.py`, `settings.py`, `secrets.py`;
+Sources: `seed.py`, `defaults.py`, `settings.py`, `secrets.py`;
 tests in `test_defaults.py`, `test_config_secrets_seed.py`, `test_prompt_snapshot.py`.

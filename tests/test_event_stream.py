@@ -126,6 +126,8 @@ def test_event_stream_picture_then_live_reports(tmp_path) -> None:
             "context_reset_timeout_secs",
             "thinking_timeout_secs",
             "unmute_delay_secs",
+            "gladia_endpointing",
+            "gladia_max_utterance_secs",
         }
 
 

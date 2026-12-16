@@ -33,12 +33,25 @@ BINDING_MOTIONS: tuple[str, ...] = (
     "stand",
 )
 
-TIMING_RANGES: dict[str, dict[str, float]] = {
-    "listening_timeout_secs": {"min": 0.5, "max": 120.0, "step": 0.1},
+# The one range table for server validation, the Studio and Apply. Zuruf (4ce121b5)
+# accepts these seconds: `[session] listen_seconds` >0..60, `follow_up_delay_seconds`
+# 0..2, `history_reset_seconds` 0..86400, `response_timeout_seconds` >0..300, Gladia
+# `endpointing_seconds` 0.01..10 and `max_utterance_seconds` as an integer 5..60.
+# Every range here lies inside those; a lower bound of 0.1 stands for ">0" with a 0.1 step.
+TIMING_RANGES: dict[str, dict[str, float | bool]] = {
+    "listening_timeout_secs": {"min": 0.1, "max": 60.0, "step": 0.1},
     "context_reset_timeout_secs": {"min": 1.0, "max": 3600.0, "step": 0.5},
     "thinking_timeout_secs": {"min": 1.0, "max": 180.0, "step": 0.5},
-    "unmute_delay_secs": {"min": 0.0, "max": 10.0, "step": 0.1},
+    "unmute_delay_secs": {"min": 0.0, "max": 2.0, "step": 0.1},
+    "gladia_endpointing": {"min": 0.01, "max": 10.0, "step": 0.01},
+    "gladia_max_utterance_secs": {"min": 5, "max": 60, "step": 1, "integer": True},
 }
+
+GLADIA_REGIONS: tuple[str, ...] = ("eu-west", "us-west")
+"""Gladia regions Zuruf accepts for `[services.stt.options] region`."""
+
+LANGUAGE_PATTERN = r"^[a-z]{2}$"
+"""An ISO 639-1 code in lowercase, as Zuruf's `language`."""
 
 SETUP_SLOTS: tuple[str, ...] = (
     "system_prompt",
@@ -72,4 +85,6 @@ def capabilities() -> dict:
         "voices": [],
         "battery": False,
         "timing_ranges": TIMING_RANGES,
+        "gladia_regions": list(GLADIA_REGIONS),
+        "language_pattern": LANGUAGE_PATTERN,
     }

@@ -50,6 +50,10 @@ _Avoid_: Unsaved file
 The configuration currently used by the backend.
 _Avoid_: Selected scenario
 
+**Settings contract**:
+The one table of accepted values for timing, Gladia region, Gladia limits and language codes in `catalog.py`. The server, scenario save, Apply and the Studio all use it, and it lies inside Zuruf's limits. An invalid value is rejected with its field name and range, never clamped.
+_Avoid_: Clamping, schema migration
+
 **Scenario**:
 A named combination of prompt selections, model and recognition settings, pronunciation rules, and interaction mappings.
 _Avoid_: Setup, fair-preset, Preset, profile, snapshot
