@@ -8,6 +8,7 @@ simulation. It says nothing about a physical NAO or the live cloud services.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from fastapi.testclient import TestClient
 from nao_fair.app import create_app
 from nao_fair.models import LlmDraft
 from nao_fair.test_driver import TestDriver
+from nao_fair.test_server import play_turn, wait_until
 
 ROBOT_ADDRESS = "192.0.2.10"
 ROBOT_NAME = "Milo"
@@ -106,12 +108,19 @@ def _content(client: TestClient, kind: str, name: str, markdown: str) -> str:
 
 
 def build_baseline(tmp_path: Path) -> Baseline:
-    """Create the app on a temporary store. Call ``client.__enter__`` via ``start``."""
-    driver = TestDriver(name=ROBOT_NAME)
+    """Create the app on a temporary store. Call ``client.__enter__`` via ``start``.
+
+    The robot runs a real Zuruf session with fake services (``TestDriver(session=True)``,
+    vschroeter/Zuruf#494), so the visible lines are the session's history.
+    """
+    driver = TestDriver(name=ROBOT_NAME, session=True)
+    assert driver.services is not None
     app = create_app(
         driver=driver,
         db_path=tmp_path / "baseline.sqlite",
         secrets_path=tmp_path / "secrets.json",
+        open_session=driver.services.open,
+        prepare_project=driver.services.prepare,
     )
     return Baseline(app=app, client=TestClient(app), driver=driver)
 
@@ -186,26 +195,29 @@ def record_events(baseline: Baseline) -> list[dict]:
 
 
 class ScriptedRobot:
-    """Plays a fixed visitor/robot exchange through the driver, as NAOqi and the bridge would."""
+    """Plays a fixed visitor/robot exchange as a turn of the robot's session, and presses.
 
-    EXCHANGE = (
-        ("state", "listening"),
-        ("line", "visitor", "Welche Studiengänge gibt es?"),
-        ("state", "thinking"),
-        ("line", "nao", "Wir bieten Telematik an."),
-        ("state", "speaking"),
-    )
+    A ``turn`` is a typed visitor turn answered with exactly the given text (the test
+    server's driver turn); it returns once the turn is in the session's history.
+    """
 
-    def __init__(self, driver: TestDriver) -> None:
-        self.driver = driver
+    EXCHANGE = (("turn", "Welche Studiengänge gibt es?", "Wir bieten Telematik an."),)
+
+    def __init__(self, baseline: Baseline) -> None:
+        self.baseline = baseline
+
+    def _on_loop(self, coro) -> None:
+        runtime = self.baseline.runtime
+        asyncio.run_coroutine_threadsafe(coro, runtime._loop).result(timeout=20)
 
     def play(self, steps=EXCHANGE) -> None:
+        runtime = self.baseline.runtime
+        driver = self.baseline.driver
+        self._on_loop(wait_until(lambda: runtime._conversation is not None, "the session"))
         for step in steps:
-            if step[0] == "state":
-                self.driver.set_conversation_state(step[1])
-            elif step[0] == "line":
-                self.driver.append_transcript(step[1], step[2])
+            if step[0] == "turn":
+                self._on_loop(play_turn(runtime, driver, {"visitor": step[1], "nao": step[2]}))
             elif step[0] == "press":
-                self.driver.press(step[1])
+                driver.press(step[1])
             else:
                 raise ValueError(step[0])

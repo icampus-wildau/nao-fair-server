@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -5,7 +6,7 @@ from fastapi.testclient import TestClient
 from nao_fair.app import create_app
 from nao_fair.operator_gateway import CONTROL_PATH, WATCH_PATH
 from operator_support import Refused, Window, refused_status, serving
-from session_support import LiveRobot, run, until
+from session_support import LiveRobot, lines, run, until
 
 
 def client_for(tmp_path):
@@ -66,18 +67,24 @@ def test_referenced_content_requires_a_valid_replacement_and_updates_scenarios(t
         assert all(item['system_prompt_id']!=original['id'] for item in client.get('/api/scenarios').json())
 
 
-def test_interaction_apply_preserves_a_running_conversation(tmp_path):
-    from nao_fair.test_driver import TestDriver
-    driver=TestDriver(name='Milo')
-    app=create_app(driver=driver,db_path=tmp_path/'fair.sqlite',secrets_path=tmp_path/'secrets.json')
-    with TestClient(app) as client:
-        client.post('/api/robot/connect',json={'address':'192.0.2.10'})
-        driver.set_conversation_state('speaking')
-        state=client.get('/api/config/applied').json()['applied']
-        state['triggers']['middle_head']['tap']['action']='stop_speech'
-        result=client.post('/api/config/apply',json={'screen':'interactions','draft':{'triggers':state['triggers']},'expected_revision':state['revision']})
-        assert result.status_code==200
-        assert client.get('/api/robot/status').json()['conversation_state']=='speaking'
+def test_interaction_apply_preserves_a_running_conversation(tmp_path, monkeypatch):
+    from test_apply_stop_modes import held_speech, interactions_draft
+
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot:
+            await robot.connect()
+            speech = held_speech(robot)
+            speech["hold"] = asyncio.Event()
+            await robot.runtime.send_message("Erzähl etwas.")
+            await until(lambda: robot.runtime.conversation_state == "speaking")
+            draft = interactions_draft(robot.runtime)
+            draft["triggers"]["middle_head"]["tap"]["action"] = "stop_speech"
+            await robot.runtime.apply("interactions", draft, robot.runtime.applied.revision)
+            await asyncio.sleep(0.2)
+            assert robot.runtime.conversation_state == "speaking" and speech["cancelled"] == 0
+            speech["hold"].set()
+
+    run(scenario)
 
 
 def test_system_does_not_mark_a_disconnected_audio_stream_ready(tmp_path):
@@ -105,7 +112,7 @@ def test_a_watcher_cannot_mutate_the_robot_session(tmp_path, monkeypatch):
         async with LiveRobot(tmp_path, monkeypatch) as robot, serving(robot.app) as port:
             await robot.connect()
             await robot.runtime.send_message("Hallo")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             history = robot.runtime._conversation.history()
             for path in (CONTROL_PATH, WATCH_PATH):
                 watcher = await Window.join(port, "watch", path)
@@ -122,7 +129,7 @@ def test_a_watcher_cannot_mutate_the_robot_session(tmp_path, monkeypatch):
                     assert (answer["code"], answer["id"]) == ("not_allowed", request_id)
                 await watcher.close()
             assert robot.runtime._conversation.history() == history
-            assert robot.runtime.conversation_state == "idle" and len(robot.runtime.transcript) == 2
+            assert robot.runtime.conversation_state == "idle" and len(lines(robot)) == 2
             # The watch-only route refuses a control hello.
             with pytest.raises(Refused) as refused:
                 await Window.join(port, "control", WATCH_PATH)

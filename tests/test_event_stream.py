@@ -10,7 +10,7 @@ from nao_fair.catalog import MOTIONS, SENSORS
 from nao_fair.operator_gateway import CLOSE_SESSION_ENDED, CLOSE_SHUTDOWN, WATCH_PATH
 from nao_fair.test_driver import TestDriver
 from operator_support import Window, refused_status, serving
-from session_support import LiveRobot, run, until
+from session_support import RELAY, LiveRobot, lines, run, until
 
 
 def _robot_draft(applied: dict, **changes) -> dict:
@@ -50,8 +50,8 @@ def test_event_stream_picture_then_live_reports(tmp_path) -> None:
                 "name": None,
                 "failure": None,
             }
-            assert picture["conversation_state"] == "idle"
-            assert picture["transcript"] == []
+            # The display state and the lines come from the operator channel only (#494).
+            assert "conversation_state" not in picture and "transcript" not in picture
             assert picture["active_setup_id"] is None
             assert "battery" not in picture
             assert "battery" not in picture["connection"]
@@ -64,12 +64,9 @@ def test_event_stream_picture_then_live_reports(tmp_path) -> None:
             assert response.json()["failure"] is None
             assert response.json()["known_robots"] == [{"address": "192.0.2.10", "name": "Milo"}]
 
-            driver.set_conversation_state("listening")
-            driver.append_transcript("visitor", "Guten Tag")
-            driver.append_transcript("nao", "Hallo")
             driver.press("front_head")
 
-            events = [ws.receive_json() for _ in range(10)]
+            events = [ws.receive_json() for _ in range(7)]
 
         types = [picture["type"], *[event["type"] for event in events]]
         assert types == [
@@ -80,13 +77,10 @@ def test_event_stream_picture_then_live_reports(tmp_path) -> None:
             "autostart.changed",
             "bridge.changed",
             "autostart.answering",
-            "conversation.state_changed",
-            "transcript.message",
-            "transcript.message",
             "sensor.pressed",
         ]
         sequences = [picture["sequence"], *[event["sequence"] for event in events]]
-        assert sequences == list(range(1, 12))
+        assert sequences == list(range(1, 9))
         assert events[0]["connection"]["state"] == "disconnected"
         assert events[0]["connection"]["address"] == "192.0.2.10"
         assert events[0]["connection"]["failure"] is None
@@ -100,23 +94,14 @@ def test_event_stream_picture_then_live_reports(tmp_path) -> None:
         assert events[3] == {"type": "autostart.changed", "sequence": 5, "synced": True}
         assert events[4] == {"type": "bridge.changed", "sequence": 6, "ready": True}
         assert events[5] == {"type": "autostart.answering", "sequence": 7, "answering": None}
-        assert events[6] == {
-            "type": "conversation.state_changed",
-            "sequence": 8,
-            "state": "listening",
-        }
-        assert events[7]["speaker"] == "visitor"
-        assert events[7]["text"] == "Guten Tag"
-        assert events[8]["speaker"] == "nao"
-        assert events[8]["text"] == "Hallo"
-        assert events[9]["sensor_id"] == "front_head"
+        assert events[6]["sensor_id"] == "front_head"
         assert "action.completed" not in types
 
         status = client.get("/api/robot/status").json()
         assert status["state"] == "connected"
         assert status["name"] == "Milo"
         assert status["address"] == "192.0.2.10"
-        assert status["conversation_state"] == "listening"
+        assert "conversation_state" not in status
         caps = client.get("/api/robot/capabilities").json()
         assert [(item["id"], item["subscriber"]) for item in caps["sensors"]] == [
             (sensor_id, subscriber) for sensor_id, subscriber, _label in SENSORS
@@ -174,75 +159,31 @@ def test_close_during_send_ends_the_stream(tmp_path) -> None:
     assert sent == ["picture", "autostart.changed"]
 
 
-def test_disconnect_emits_transcript_replaced(tmp_path) -> None:
-    driver = TestDriver(name="Milo")
-    app = create_app(
-        driver=driver,
-        db_path=tmp_path / "fair.sqlite",
-        secrets_path=tmp_path / "secrets.json",
-    )
-    with TestClient(app) as client:
-        with client.websocket_connect("/api/events") as ws:
-            ws.receive_json()
-            response = client.post("/api/robot/connect", json={"address": "192.0.2.10"})
-            assert response.status_code == 200
-            ws.receive_json()
-            ws.receive_json()
-            assert ws.receive_json()["type"] == "known_robots.changed"
-            assert ws.receive_json()["type"] == "autostart.changed"
-            assert ws.receive_json()["type"] == "bridge.changed"
-            assert ws.receive_json()["type"] == "autostart.answering"
-            driver.set_conversation_state("speaking")
-            ws.receive_json()
-            driver.append_transcript("visitor", "Frage")
-            ws.receive_json()
-            driver.end_connection()
-            replaced = ws.receive_json()
-            state = ws.receive_json()
-            connection = ws.receive_json()
+def test_the_hub_relays_no_conversation(tmp_path, monkeypatch) -> None:
+    """A whole exchange, stop-and-clear and disconnect: Fair's channel carries no state
+    and no lines (vschroeter/Zuruf#494); windows read both from the operator channel."""
 
-        assert replaced == {"type": "transcript.replaced", "sequence": 10, "lines": []}
-        assert state == {"type": "conversation.state_changed", "sequence": 11, "state": "idle"}
-        assert connection["type"] == "connection.changed"
-        assert connection["sequence"] == 12
-        assert connection["connection"]["state"] == "disconnected"
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot:
+            await robot.connect()
+            await robot.runtime.send_message("Hallo")
+            await until(lambda: len(lines(robot)) == 2)
+            await robot.runtime.stop_and_clear()
+            assert lines(robot) == []
+            await robot.runtime.disconnect()
+            seen = _hub_types(robot)
+            assert "connection.changed" in seen and "zuruf.session" in seen
+            assert not set(seen) & set(RELAY)
+            _queue, picture = robot.runtime.open_stream()
+            assert "conversation_state" not in picture and "transcript" not in picture
 
-
-def test_stop_and_clear_emits_transcript_replaced(tmp_path) -> None:
-    driver = TestDriver(name="Milo")
-    app = create_app(
-        driver=driver,
-        db_path=tmp_path / "fair.sqlite",
-        secrets_path=tmp_path / "secrets.json",
-    )
-    runtime = app.state.runtime
-    with TestClient(app) as client:
-        with client.websocket_connect("/api/events") as ws:
-            ws.receive_json()
-            response = client.post("/api/robot/connect", json={"address": "192.0.2.10"})
-            assert response.status_code == 200
-            ws.receive_json()
-            ws.receive_json()
-            assert ws.receive_json()["type"] == "known_robots.changed"
-            assert ws.receive_json()["type"] == "autostart.changed"
-            assert ws.receive_json()["type"] == "bridge.changed"
-            assert ws.receive_json()["type"] == "autostart.answering"
-            driver.append_transcript("visitor", "bleibt kurz")
-            ws.receive_json()
-            future = asyncio.run_coroutine_threadsafe(
-                runtime._stop_conversation(clear=True),
-                runtime._loop,
-            )
-            future.result(timeout=5)
-            replaced = ws.receive_json()
-
-        assert replaced == {"type": "transcript.replaced", "sequence": 9, "lines": []}
+    run(scenario)
 
 
 # --- The operator channel: Zuruf's control/watch protocol (vschroeter/Zuruf#493) ---------
 #
 # Simulated: fake NAOqi, fake bridge, Zuruf's fake STT and echo answers, a real uvicorn
-# socket. The Fair hub still relays lines and state until D2 (#494) removes the relay.
+# socket. Fair's hub relays no conversation (#494): the windows read it here.
 
 
 def _hub_types(robot) -> list[str]:
@@ -289,7 +230,7 @@ def test_two_windows_join_and_one_action_is_one_command(tmp_path, monkeypatch) -
 
             # One operator action through Fair's HTTP route: one session command.
             await robot.runtime.send_message("Hallo")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             await until(lambda: robot.runtime.conversation_state in ("idle", "listening"))
             for window in (first, second):
                 await window.drain()
@@ -297,10 +238,8 @@ def test_two_windows_join_and_one_action_is_one_command(tmp_path, monkeypatch) -
                 assert len(accepted) == 1
                 assert len({e["turn_id"] for e in window.events() if e["turn_id"]}) == 1
             assert robot.nao.said == ["Du hast gesagt: Hallo"]  # echo answer, spoken once
-            assert [line["speaker"] for line in robot.runtime.transcript] == ["visitor", "nao"]
-            # Fair's relay (until D2) shows the same exchange once, too.
-            relayed = [(e["speaker"], e["text"]) for e in robot.drain() if e["type"] == "transcript.message"]
-            assert relayed == [("visitor", "Hallo"), ("nao", "Du hast gesagt: Hallo")]
+            # Fair's own channel relays none of it (#494).
+            assert not set(_hub_types(robot)) & set(RELAY)
             # A third window that joins now gets the same, retained conversation.
             third = await Window.join(port, "watch")
             assert _history(third) == [("user", "Hallo"), ("assistant", "Du hast gesagt: Hallo")]
@@ -332,7 +271,7 @@ def test_session_replacement_closes_old_windows_and_drops_stale_events(tmp_path,
             old_id = robot.runtime.zuruf_session["id"]
             window = await Window.join(port, "control")
             await robot.runtime.send_message("Vorher")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             await window.drain()
             robot.drain()
 
@@ -348,7 +287,7 @@ def test_session_replacement_closes_old_windows_and_drops_stale_events(tmp_path,
             rejoined = await Window.join(port, "control")
             assert rejoined.ready["snapshot"]["history"] == []
             await robot.runtime.send_message("Nachher")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             await rejoined.drain()
             texts = {e["text"] for e in rejoined.events("transcript")}
             assert "Nachher" in texts and "Vorher" not in texts
@@ -367,7 +306,7 @@ def test_a_language_apply_keeps_the_windows_joined_and_clears_their_history(tmp_
             await robot.connect()
             session_id = robot.runtime.zuruf_session
             await robot.runtime.send_message("Hallo")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             window = await Window.join(port, "watch")
             assert len(window.ready["snapshot"]["history"]) == 2
             await robot.runtime.apply("llm", llm_draft(robot.runtime), robot.runtime.applied.revision)
@@ -387,16 +326,16 @@ def test_disconnecting_an_operator_leaves_the_robot_alive(tmp_path, monkeypatch)
             await robot.connect()
             conversation = robot.runtime._conversation
             await robot.runtime.send_message("Bleib da")
-            await until(lambda: len(robot.runtime.transcript) == 2)
+            await until(lambda: len(lines(robot)) == 2)
             window = await Window.join(port, "control")
             await window.close()
             # Longer than Zuruf's 5 s grace for a session's last participant.
             await asyncio.sleep(5.5)
             assert robot.runtime.connection.state == "connected"
             assert robot.runtime._conversation is conversation and not conversation.closed
-            assert len(conversation.history()) == 2 and len(robot.runtime.transcript) == 2
+            assert len(lines(robot)) == 2
             await robot.runtime.send_message("Noch da?")
-            await until(lambda: len(robot.runtime.transcript) == 4)
+            await until(lambda: len(lines(robot)) == 4)
 
     run(scenario)
 

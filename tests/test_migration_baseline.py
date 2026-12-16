@@ -19,6 +19,7 @@ from baseline_support import (
     ScriptedRobot,
     record_events,
 )
+from session_support import RELAY, lines
 
 
 def _types(events: list[dict]) -> list[str]:
@@ -134,19 +135,21 @@ def test_baseline_every_window_receives_the_new_applied_state(baseline):
 
 
 def test_baseline_picture_after_reconnect_replaces_state(baseline):
-    """D2. REPLACED: the picture carries applied state, transcript and connection.
+    """D2. REPLACED by D2 (vschroeter/Zuruf#494): the picture carries applied state, the
+    connection and the session's id, no longer the conversation state or lines.
 
-    D2 renders the transcript from the gateway snapshot; the picture stays the
-    way a rejoining window learns the applied configuration.
+    A rejoining window reads the lines from the operator channel's snapshot; the picture
+    stays the way it learns the applied configuration and which session to join.
     """
     baseline.connect()
-    ScriptedRobot(baseline.driver).play()
+    ScriptedRobot(baseline).play()
     with baseline.client.websocket_connect("/api/events") as ws:
         picture = ws.receive_json()
     assert picture["type"] == "picture"
     assert picture["connection"]["state"] == "connected"
-    assert picture["conversation_state"] == "speaking"
-    assert [line["speaker"] for line in picture["transcript"]] == ["visitor", "nao"]
+    assert "conversation_state" not in picture and "transcript" not in picture
+    assert picture["zuruf_session"] is not None and picture["zuruf_session"] == baseline.runtime.zuruf_session
+    assert [line["speaker"] for line in lines(baseline.runtime)] == ["visitor", "nao"]
     assert picture["applied"]["revision"] == baseline.applied()["revision"]
 
 
@@ -154,31 +157,31 @@ def test_baseline_picture_after_reconnect_replaces_state(baseline):
 
 
 def test_baseline_interactions_apply_keeps_conversation_and_transcript(baseline):
-    """B3. RETAINED: interaction edits keep the conversation, state and visible lines."""
+    """B3. RETAINED: interaction edits keep the conversation and its lines."""
     baseline.connect()
-    ScriptedRobot(baseline.driver).play()
+    ScriptedRobot(baseline).play()
+    conversation = baseline.runtime._conversation
     applied = baseline.applied()
     triggers = applied["triggers"]
     triggers["middle_head"]["tap"]["action"] = "stop_speech"
     draft = {"triggers": triggers, "dialogs": applied["dialogs"], "active_dialog_id": applied["active_dialog_id"], "autostart_enabled": True}
     assert baseline.apply("interactions", draft, applied["revision"]).status_code == 200
-    status = baseline.client.get("/api/robot/status").json()
-    assert status["conversation_state"] == "speaking"
-    assert len(baseline.runtime.transcript) == 2
+    assert baseline.runtime._conversation is conversation
+    assert len(lines(baseline.runtime)) == 2
 
 
 def test_baseline_llm_apply_returns_to_idle_and_clears_the_transcript(baseline):
     """B3. INVERTED by B3 (vschroeter/Zuruf#487, decision #478): Apply of robot or language
-    returns to idle and clears the visible transcript (it kept it before B3).
+    returns to idle and forgets the conversation (it kept it before B3). Since D2 the
+    windows learn it from Zuruf's `history_cleared`; Fair relays nothing.
     """
     baseline.connect()
-    ScriptedRobot(baseline.driver).play()
+    ScriptedRobot(baseline).play()
     events = record_events(baseline)
     assert baseline.apply("llm", baseline.llm_draft(knowledge_ids=[])).status_code == 200
-    assert baseline.client.get("/api/robot/status").json()["conversation_state"] == "idle"
-    assert "conversation.state_changed" in _types(events)
-    assert baseline.runtime.transcript == []
-    assert _types(events).count("transcript.replaced") == 1
+    assert baseline.runtime.conversation_state == "idle"
+    assert lines(baseline.runtime) == []
+    assert not set(_types(events)) & set(RELAY)
 
 
 def test_baseline_robot_apply_returns_to_idle_and_clears_the_transcript(baseline):
@@ -186,22 +189,21 @@ def test_baseline_robot_apply_returns_to_idle_and_clears_the_transcript(baseline
     from nao_fair.models import RobotDraft
 
     baseline.connect()
-    ScriptedRobot(baseline.driver).play()
+    ScriptedRobot(baseline).play()
     applied = baseline.applied()
     draft = {key: applied[key] for key in RobotDraft.model_fields}
     draft["volume"] = 55
     assert baseline.apply("robot", draft, applied["revision"]).status_code == 200
-    assert baseline.client.get("/api/robot/status").json()["conversation_state"] == "idle"
-    assert baseline.runtime.transcript == []
+    assert baseline.runtime.conversation_state == "idle"
+    assert lines(baseline.runtime) == []
 
 
 def test_baseline_audio_sliders_keep_the_conversation(baseline):
-    """B3. RETAINED: volume and speed keep the conversation and transcript."""
+    """B3. RETAINED: volume and speed keep the conversation and its lines."""
     baseline.connect()
-    ScriptedRobot(baseline.driver).play()
+    ScriptedRobot(baseline).play()
     assert baseline.client.patch("/api/robot/audio", json={"volume": 41}).status_code == 200
-    assert baseline.client.get("/api/robot/status").json()["conversation_state"] == "speaking"
-    assert len(baseline.runtime.transcript) == 2
+    assert len(lines(baseline.runtime)) == 2
 
 
 # --- Interruption and disconnect ---------------------------------------------
@@ -210,57 +212,63 @@ def test_baseline_audio_sliders_keep_the_conversation(baseline):
 def test_baseline_normal_stop_keeps_the_transcript(baseline):
     """B3 / C3. RETAINED: a normal stop ends the turn without clearing visible lines."""
     baseline.connect()
-    ScriptedRobot(baseline.driver).play()
+    ScriptedRobot(baseline).play()
     assert baseline.client.post("/api/conversation/stop").status_code == 200
-    assert baseline.client.get("/api/robot/status").json()["conversation_state"] == "idle"
-    assert len(baseline.runtime.transcript) == 2
+    assert baseline.runtime.conversation_state == "idle"
+    assert len(lines(baseline.runtime)) == 2
 
 
 def test_baseline_stop_and_clear_interrupts_and_clears(baseline):
     """B3 / C3. RETAINED: stop-and-clear (spoken stop, button) clears history and lines."""
     baseline.connect()
-    ScriptedRobot(baseline.driver).play()
+    ScriptedRobot(baseline).play()
     events = record_events(baseline)
     assert baseline.client.post("/api/conversation/stop-and-clear").status_code == 200
-    assert baseline.runtime.transcript == []
-    assert baseline.client.get("/api/robot/status").json()["conversation_state"] == "idle"
-    assert "transcript.replaced" in _types(events)
+    assert lines(baseline.runtime) == []
+    assert baseline.runtime.conversation_state == "idle"
+    assert not set(_types(events)) & set(RELAY)
 
 
 def test_baseline_dialog_reset_keeps_the_conversation(baseline):
     """C5. RETAINED: dialog reset interrupts dialog speech but keeps conversation and lines."""
     baseline.connect()
-    ScriptedRobot(baseline.driver).play()
+    ScriptedRobot(baseline).play()
     assert baseline.client.post("/api/interactions/dialog-test", json={"action": "dialog_reset", "phrase": ""}).status_code == 200
-    assert len(baseline.runtime.transcript) == 2
+    assert len(lines(baseline.runtime)) == 2
 
 
 def test_baseline_disconnect_clears_lines_and_keeps_configuration(baseline):
-    """B2 / F3. RETAINED: disconnect returns to idle, clears lines, keeps applied scenario."""
+    """B2 / F3. RETAINED: disconnect returns to idle, ends the session (its lines go with
+    it), keeps the applied scenario."""
     baseline.connect()
-    ScriptedRobot(baseline.driver).play()
+    ScriptedRobot(baseline).play()
     before = baseline.applied()
     events = record_events(baseline)
     baseline.driver.end_connection()
     assert baseline.runtime.connection.state == "disconnected"
     assert baseline.runtime.connection.address == ROBOT_ADDRESS
-    assert baseline.runtime.transcript == []
+    assert lines(baseline.runtime) == []
     assert baseline.runtime.conversation_state == "idle"
     assert baseline.applied() == before
     assert "connection.changed" in _types(events)
+    assert [event["session"] for event in events if event["type"] == "zuruf.session"] == [None]
 
 
 def test_baseline_events_after_disconnect_are_refused(baseline):
     """B2 / F3. RETAINED: a late robot event cannot revive a conversation after disconnect."""
     import pytest
+    from zuruf import SessionEvent, State
 
     baseline.connect()
+    ScriptedRobot(baseline).play(())
+    old = baseline.runtime._conversation
     baseline.driver.end_connection()
     with pytest.raises(RuntimeError):
-        baseline.driver.set_conversation_state("speaking")
-    with pytest.raises(RuntimeError):
-        baseline.driver.append_transcript("visitor", "zu spät")
-    assert baseline.runtime.transcript == []
+        baseline.driver.press("front_head")
+    events = record_events(baseline)
+    late = SessionEvent(kind="error", state=State.READY, turn_id=None, text="stt_connection")
+    baseline.runtime._on_session_event(old, late)
+    assert events == [] and lines(baseline.runtime) == []
 
 
 def test_baseline_hardware_commands_need_a_robot(baseline):
@@ -283,21 +291,13 @@ def test_baseline_refused_connection_keeps_the_failure(baseline):
 
 
 def test_baseline_fake_events_arrive_in_order(baseline):
-    """A1. RETAINED: the scripted robot source produces the ordered four-state report."""
+    """A1. RETAINED idea, REPLACED by D2: the scripted robot's turns land in the session's
+    history in order; Fair's hub carries only the press, never the conversation."""
     baseline.connect()
+    ScriptedRobot(baseline).play(())
     events = record_events(baseline)
-    ScriptedRobot(baseline.driver).play(
-        (("state", "listening"), ("line", "visitor", "Hallo"), ("state", "thinking"),
-         ("line", "nao", "Guten Tag"), ("state", "speaking"), ("press", "front_head"), ("state", "idle"))
+    ScriptedRobot(baseline).play(
+        (("turn", "Hallo", "Guten Tag"), ("press", "front_head"), ("turn", "Und weiter?", "Gern."))
     )
-    assert _types(events) == [
-        "conversation.state_changed",
-        "transcript.message",
-        "conversation.state_changed",
-        "transcript.message",
-        "conversation.state_changed",
-        "sensor.pressed",
-        "conversation.state_changed",
-    ]
-    sequences = [event["sequence"] for event in events]
-    assert sequences == sorted(sequences)
+    assert _types(events) == ["sensor.pressed"]
+    assert [line["text"] for line in lines(baseline.runtime)] == ["Hallo", "Guten Tag", "Und weiter?", "Gern."]

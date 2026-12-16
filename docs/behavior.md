@@ -159,23 +159,25 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
 - Known robots are server data: up to 15 successful addresses with reported
   names, newest first. Choosing an address does not connect; removing a known
   robot does not disconnect. A connection shows a robot name only while attached.
-- The four conversation states come from the backend. A disconnected app shows
-  Idle. Opening/reconnecting a browser receives a `picture` with connection,
-  applied configuration, conversation state, known robots, the running robot
-  session (`zuruf_session`) and finished transcript lines. Press flashes, drafts,
-  and secret values are not replayed. The two channels are in
-  [Operator channels](#operator-channels).
-- Transcript lives in server memory until D2 renders the gateway history. Disconnect,
-  a different robot, a cleared conversation (including Zuruf's idle reset), a robot or
-  LLM Apply, or restarting the server clears it; a browser reload
-  receives the retained lines. Stopping a conversation without clearing keeps it.
-  Fixed phrases and dialog lines are added by Fair and are not part of Zuruf's
-  history (C5), so an idle reset only happens after a conversation turn.
+- The four conversation states and the visible lines come from the robot's Zuruf
+  session over the operator channel (vschroeter/Zuruf#494). A disconnected app shows
+  Idle. Opening/reconnecting a browser receives a `picture` with connection, applied
+  configuration, known robots and the running robot session (`zuruf_session`); the
+  window then joins that session and gets its state, running turn and retained history
+  in `ready.snapshot`. Press flashes, drafts, and secret values are not replayed. The two
+  channels are in [Operator channels](#operator-channels).
+- The transcript is Zuruf's history; Fair keeps no copy. Disconnect, a different robot
+  (both end the session), a cleared conversation (including Zuruf's idle reset), a robot
+  or LLM Apply, or restarting the server clears it; a browser reload receives what Zuruf
+  still retains. Stopping a conversation without clearing keeps it. Fixed phrases and
+  dialog lines are not part of Zuruf's history and are not shown (C5 #492 decides), so
+  an idle reset only happens after a conversation turn.
 - Browser microphone tests run the applied project (assistant name NAO) in their own
   Zuruf session with its own history; the operator transcript stays untouched. They
   start only on operator action, permit one test at a time, and require no robot
   connection: a robot cannot connect while a test starts or runs. The deterministic
-  test driver is a separate mechanism used only by the test server.
+  test driver is a separate mechanism used only by the test server, whose robot runs a
+  real Zuruf session with fake services (`nao_fair/test_server.py`).
 - The browser test's owner is the window's WebSocket `/api/browser-test` (messages
   `starting`, `ready`, `secret`, `closed`, `error`; the page sends `secret` and
   `stop`). `ready` carries `calls_url` (`/api/browser-test/calls`, the Agents SDK's
@@ -197,30 +199,31 @@ Sources: `runtime.py`, `conversation.py`, `robot/device.py`, `robot/live.py`, `r
 ## Conversation transitions
 
 What each operator or robot action does to the robot's conversation (vschroeter/Zuruf#487).
-"State" is `conversation_state` (`idle`, `listening`, `thinking`, `speaking`); "lines" are
-the visible transcript lines and Zuruf's history together, which never differ. A frontend
-renders state from `conversation.state_changed` and lines from `transcript.message` and
-`transcript.replaced` only; it never clears lines on `config.applied` by itself.
+"State" is the session's `display_state` (`idle`, `listening`, `thinking`, `speaking`);
+"lines" are Zuruf's history (its user and assistant messages). A frontend renders both from
+the operator channel only (`zuruf-client`: `ready.snapshot` and session events, #494); it
+never clears lines on `config.applied` by itself. Events marked "operator" are Zuruf
+session events; the others are on Fair's channel.
 
 | Action (API) | From | Result | Events to the windows |
 |---|---|---|---|
-| Apply `robot` or `llm` (`POST /api/config/apply`) | any state | The open session switches at once, a running turn is interrupted (the robot stops talking), no follow-up window opens, history forgotten, then `idle`. Same session, no reconnect | `config.applied`, `conversation.state_changed` `idle` (if not idle), `transcript.replaced` `[]` (once, if there were lines) |
+| Apply `robot` or `llm` (`POST /api/config/apply`) | any state | The open session switches at once, a running turn is interrupted (the robot stops talking), no follow-up window opens, history forgotten, then `idle`. Same session, no reconnect | `config.applied`; operator: `interrupted` (if a turn ran), `configuration_applied`, `history_cleared` |
 | same, the session refuses the project | any state | HTTP 502, nothing changes: state, lines, stored and applied configuration stay | `action.failed` `apply` |
 | same, no open session (still opening, failed) | `idle` | Stored and published; the next session opens with it | as above |
 | any Apply with a stale `expected_revision` | any state | HTTP 409 before any change | none |
 | Apply `interactions` | any state | Mappings and dialog position only; state and lines stay | `config.applied` |
 | Volume/speed slider (`PATCH /api/robot/audio`) | any state | Hardware retuned and stored; state and lines stay | `config.applied` |
 | Load or save a scenario, save library text | any state | Drafts and library only | none for the conversation |
-| Start (`POST /api/conversation/start`, button) | `idle` | One voice turn: `listening` | `conversation.state_changed` |
+| Start (`POST /api/conversation/start`, button) | `idle` | One voice turn: `listening` | operator: display state `listening` |
 | same | `listening` | HTTP 409 "Das Gespräch läuft bereits." | none |
 | same, microphone or speech recognition off | `idle` | HTTP 409 "Das Mikrofon ist ausgeschaltet." / "Die Spracherkennung ist ausgeschaltet." | `action.failed` `conversation`, "Gespräch: Mikrofon aus" / "Gespräch: Spracherkennung aus" |
-| Typed message (`POST /api/conversation/message`) | `idle`, `listening` | A text turn (`submit_text`): `thinking`, `speaking`, then `idle` or the follow-up window | `transcript.message` visitor and NAO line |
+| Typed message (`POST /api/conversation/message`) | `idle`, `listening` | A text turn (`submit_text`): `thinking`, `speaking`, then `idle` or the follow-up window | operator: `transcript`, `committed`, `response…`, `delivery_completed` (visitor and NAO line) |
 | same | `thinking`, `speaking` | HTTP 409 "Bitte die laufende Antwort abwarten." | none |
-| same, model off (`llm_enabled = false`) | `idle` | Transcription only: the visitor line, no answer, nothing spoken | `transcript.message` visitor |
-| Stop (`POST /api/conversation/stop`, button) | any state | Interrupt, close a pending or open follow-up window: `idle`; lines stay | `conversation.state_changed` |
-| Stop and clear (`POST /api/conversation/stop-and-clear`, spoken stop) | any state | As stop, then history forgotten | as stop, `transcript.replaced` `[]` |
+| same, model off (`llm_enabled = false`) | `idle` | Transcription only: the visitor line, no answer, nothing spoken; it never enters the history | operator: `transcribed` (a window shows it until the next snapshot) |
+| Stop (`POST /api/conversation/stop`, button) | any state | Interrupt, close a pending or open follow-up window: `idle`; lines stay | operator: `interrupted` (if a turn ran), display state `idle` |
+| Stop and clear (`POST /api/conversation/stop-and-clear`, spoken stop) | any state | As stop, then history forgotten | as stop, operator: `history_cleared` |
 | Dialog reset | any state | A reply stops and the robot listens again; lines stay | dialog events |
-| Idle reset (`history_reset_seconds` without a turn) | `idle` | History forgotten | `transcript.replaced` `[]` |
+| Idle reset (`history_reset_seconds` without a turn) | `idle` | History forgotten | operator: `history_cleared` (`idle`) |
 | A turn fails (no speech, lost STT connection, model error) | `listening`, `thinking` | `idle`; Zuruf's default failure phrase is spoken once per `cooldown_seconds` (10 s) through the robot; a lost STT connection never becomes a line or an answer | `action.failed` `conversation` |
 
 Service modes:
@@ -254,11 +257,12 @@ rest stays on Fair's channel.
 | Roles | none | `control` or `watch` on `/api/zuruf`; `watch` only on `/api/zuruf/watch`; never `device` |
 | Mutations | Fair's HTTP routes, the one place for app actions | none from the app (see below) |
 
-Still on the Fair channel until D2 (vschroeter/Zuruf#494): the conversation relay
+Fair's channel carries no conversation (vschroeter/Zuruf#494): the former relay
 `conversation.state_changed`, `transcript.message`, `transcript.replaced` and the picture's
-`conversation_state` and `transcript`. **Removed in D2**, in the same change that renders
-them from `zuruf-client`. Fair keeps the state it needs for dispatch (toggle, Standby,
-dialog reset) internal.
+`conversation_state` and `transcript` are gone, and `GET /api/robot/status` no longer has
+`conversation_state`. Fair keeps the state it needs for dispatch (refusing a message
+mid-answer, toggle, Standby, dialog reset) internal. A session error still reaches Fair's
+channel as `action.failed` `conversation` (German text).
 
 Fair channel only, never on the operator channel: connections, configuration and drafts,
 dialog position, touch, Standby and Armed, the browser microphone test.
@@ -287,7 +291,7 @@ to localhost.
 
 **One place for app actions.** Start, stop, stop-and-clear, typed messages, Apply and
 dialog actions go through Fair's HTTP routes (`runtime.py` dispatch, the tables above), so
-one operator action is one session command and one transcript update. The operator app
+one operator action is one session command and one turn. The operator app
 joins as `control` but sends no `start`, `finish`, `text`, `say`, `interrupt`,
 `clear_history` or `command`: they would bypass Fair's checks (service modes, 409 rules,
 follow-up closing). A control client's `start`/`finish` works the robot's own microphone,
@@ -295,7 +299,8 @@ never a Realtime device; the browser test uses its own isolated session and devi
 activation (E1, vschroeter/Zuruf#496).
 
 Sources: `operator_gateway.py`, `runtime.py` (`session_listeners`, `zuruf.session`),
-`app.py`; tests in `test_event_stream.py`, `test_operator_ux.py`.
+`app.py`, `test_server.py` (the browser tests' robot session); tests in
+`test_event_stream.py`, `test_operator_ux.py`, `test_test_server.py`.
 
 ## Gestures and actions
 

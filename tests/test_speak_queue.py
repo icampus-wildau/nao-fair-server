@@ -65,7 +65,6 @@ def _link() -> tuple[LiveLink, list[str], asyncio.Event]:
         lock=threading.Lock(),
         conversation_state="listening",
         note_state=lambda state: None,
-        note_nao_line=lambda text: None,
     )
     return LiveLink(runtime, SimpleNamespace(), "NAO"), [], asyncio.Event()
 

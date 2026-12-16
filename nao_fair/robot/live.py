@@ -694,7 +694,6 @@ class LiveLink:
                 await self.stop_speech()
         finally:
             self._end_accompanying(token)
-            self.runtime.note_nao_line(text)
             async with self._speech_lock:
                 more = bool(self._speech_items) and epoch == self._speech_epoch
             if self._speech_held_idle and not more:
