@@ -810,6 +810,31 @@ class Runtime:
             if notice and not ok:
                 self.hub.emit("autostart.kept")
 
+    # The browser microphone test (vschroeter/Zuruf#496, ``browser_test.py``): at most one,
+    # only while no robot is connected; ``connect`` refuses while one is claimed.
+
+    def claim_browser_test(self, test: Any) -> Any:
+        """Make ``test`` the one browser test, or raise ``ApiError`` (409)."""
+        with self.lock:
+            if self.connection.state == "connected" or self._link is not None:
+                raise ApiError(409, "Für den Browser-Test zuerst den Roboter trennen.")
+            if self.browser_test is not None:
+                raise ApiError(409, "Ein Browser-Mikrofontest läuft bereits in einem anderen Fenster.")
+            applied = self.applied
+            if not applied.microphone_enabled or not applied.stt_enabled:
+                raise ApiError(409, "Für den Mikrofontest Mikrofon und Spracherkennung in den Robotereinstellungen aktivieren und übernehmen.")
+            if not self.secrets.value("gladia") or (applied.llm_enabled and not self.secrets.value("openai")):
+                raise ApiError(409, "Für den Mikrofontest die benötigten Gladia- und OpenAI-Schlüssel unter System → Schlüssel hinterlegen.")
+            self._generation += 1  # Invalidates a robot dial still in flight.
+            self.browser_test = test
+        return test
+
+    def release_browser_test(self, test: Any) -> None:
+        """Forget ``test`` if it is still the one; a later test stays."""
+        with self.lock:
+            if self.browser_test is test:
+                self.browser_test = None
+
     async def stop_browser_test(self, reason: str) -> None:
         with self.lock:
             test = self.browser_test

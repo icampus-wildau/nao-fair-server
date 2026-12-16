@@ -16,8 +16,9 @@ For domain changes, read [GLOSSARY.md](GLOSSARY.md) and the affected section of
 - `conversation.py` wraps the robot's one embedded Zuruf session; `runtime.py` opens
   and closes it and turns its events into the conversation state and lines.
   `robot/device.py` is the `Nao` Zuruf device; `robot/live.py` adapts real NAOqi and
-  the microphone stream. `booth/` is the old pipeline, used only by the browser
-  microphone test until E1–E3; F1 deletes it. The standalone
+  the microphone stream. `browser_test.py` owns the browser
+  microphone test (its own Zuruf session and Realtime gateway). `booth/` is the old
+  pipeline; F1 deletes what is left of it. The standalone
   `nao-pipe-cat-devcontainer` is not imported.
 - `touch.py` and `dialog.py` have Python 2.7 counterparts in
   `nao-fair-autostart`. Assignment changes also affect `robot/autostart.py` and

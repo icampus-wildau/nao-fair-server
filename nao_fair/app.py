@@ -106,11 +106,25 @@ def _api_error(_request: Request, exc: ApiError) -> JSONResponse:
 router = APIRouter(prefix="/api")
 
 
+@router.websocket("/browser-test")
+async def browser_test(websocket: WebSocket) -> None:
+    from nao_fair.browser_test import browser_test_socket
+
+    await browser_test_socket(websocket)
+
+
+@router.post("/browser-test/calls")
+async def browser_test_call(request: Request):
+    from nao_fair.browser_test import browser_test_call
+
+    return await browser_test_call(request)
+
+
 @router.websocket("/browser-audio")
 async def browser_microphone(websocket: WebSocket) -> None:
-    from nao_fair.browser_audio import browser_audio
+    from nao_fair.browser_test import retired_browser_audio
 
-    await browser_audio(websocket)
+    await retired_browser_audio(websocket)
 
 
 def _runtime(request: Request) -> Runtime:

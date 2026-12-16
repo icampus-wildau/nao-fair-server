@@ -57,7 +57,7 @@ To serve the app from this process, build [nao-fair-frontend](https://github.com
 uv sync --locked --extra dev --extra robot   # omit --extra robot for a browser-only setup
 ```
 
-Restart the server, open **System → Tests**, and click **Mikrofontest starten**. Browsers allow the microphone on `http://127.0.0.1:8000`, `http://localhost:8000`, or HTTPS. Set the Gladia key, and the OpenAI key when the LLM is enabled. Only one browser test can run at a time. Disconnect a connected robot first.
+Restart the server, open **System → Tests**, and click **Mikrofontest starten**. Browsers allow the microphone on `http://127.0.0.1:8000` or `http://localhost:8000`; the test admits only those names or an IP address. Set the Gladia key, and the OpenAI key when the LLM is enabled. Only one browser test can run at a time. Disconnect a connected robot first. The server side runs on Realtime over WebRTC (vschroeter/Zuruf#496); until the UI switches to it (E2), the screen reports that the test is not available.
 
 ```bash
 uv run pytest   # includes a Pipecat smoke test that does not call cloud services

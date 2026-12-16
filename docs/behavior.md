@@ -169,14 +169,28 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
   receives the retained lines. Stopping a conversation without clearing keeps it.
   Fixed phrases and dialog lines are added by Fair and are not part of Zuruf's
   history (C5), so an idle reset only happens after a conversation turn.
-- Browser microphone tests use the applied cloud pipeline with browser audio and
-  speech (still the old booth pipeline until E1–E3 move them to Realtime). They start only on operator action, permit one test at a time, and
-  require no robot connection. The deterministic test driver is a separate
-  mechanism used only by the test server.
+- Browser microphone tests run the applied project (assistant name NAO) in their own
+  Zuruf session with its own history; the operator transcript stays untouched. They
+  start only on operator action, permit one test at a time, and require no robot
+  connection: a robot cannot connect while a test starts or runs. The deterministic
+  test driver is a separate mechanism used only by the test server.
+- The browser test's owner is the window's WebSocket `/api/browser-test` (messages
+  `starting`, `ready`, `secret`, `closed`, `error`; the page sends `secret` and
+  `stop`). `ready` carries `calls_url` (`/api/browser-test/calls`, the Agents SDK's
+  `baseUrl`) and a client secret (`ek_…`, 60 s, bound to this test's device name).
+  The page asks for a new secret before every reconnect; a secret of an earlier test
+  gets 401. The socket and the calls accept only requests to `localhost` or an IP
+  address, from the app's own page or a page on this machine. Provider keys and the
+  gateway's token never leave the server.
+- A test ends, closing its session and its WebRTC calls before releasing the
+  ownership, on `stop`, when the socket closes (navigation, lost window), on a setup
+  failure or after 60 s, when no browser call is there for 60 s, on a robot or language
+  Apply and on shutdown. Until E2 switches the UI, the old `/api/browser-audio` socket
+  only answers that the test is not available.
 
-Sources: `runtime.py`, `conversation.py`, `robot/device.py`, `robot/live.py`, `robot/bridge_audio.py`, `browser_audio.py`; tests in
+Sources: `runtime.py`, `conversation.py`, `robot/device.py`, `robot/live.py`, `robot/bridge_audio.py`, `browser_test.py`; tests in
 `test_pending_connection.py`, `test_disconnect.py`, `test_audio_and_probe.py`, `test_bridge_microphone.py`,
-`test_pipeline_lifecycle.py`, `test_event_stream.py`, `test_browser_pipeline.py`.
+`test_pipeline_lifecycle.py`, `test_event_stream.py`, `test_browser_test.py`.
 
 ## Conversation transitions
 
