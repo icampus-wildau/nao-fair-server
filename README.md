@@ -15,7 +15,9 @@ App to manage the features of the NAO Fair app for one NAO:
 
 It listens on `127.0.0.1:8000` and can be accessed via the [NAO Fair frontend](https://github.com/icampus-wildau/nao-fair-frontend). The combined install with the frontend is at [nao-fair](https://github.com/icampus-wildau/nao-fair). The steps below are for this repository on its own.
 
-The API-only install supports Python 3.12 or newer. The robot extra needs Python **3.12** on Linux x86-64: `naoqi-control` requires it, and the locked [`qi`](https://pypi.org/project/qi/) wheel has no Windows or Linux ARM build. On Windows, use WSL or the Dev Container in [INSTALL.md](INSTALL.md).
+The server supports Python **3.12** only. The robot extra also needs Linux x86-64: `naoqi-control` requires Python 3.12, and the locked [`qi`](https://pypi.org/project/qi/) wheel has no Windows or Linux ARM build. On Windows, use WSL or the Dev Container in [INSTALL.md](INSTALL.md).
+
+The conversation engine is [Zuruf](https://github.com/vschroeter/Zuruf) with its `webrtc` extra. Zuruf is not on PyPI yet: `pyproject.toml` takes it from Git at a full commit SHA (`[tool.uv.sources]`), and Pipecat comes only through Zuruf. Installing therefore needs Git. To move the pin, change the `rev` there to the new full SHA and run `uv lock`; the frontend pins `zuruf-client` to the same SHA.
 
 ## Setup
 
@@ -24,12 +26,12 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git.
 ```bash
 git clone https://github.com/icampus-wildau/nao-fair-server.git
 cd nao-fair-server
-uv sync --locked --extra dev                              # API and tests, no robot
+uv sync --locked --extra dev                  # API, browser test and tests, no robot
 # uv sync drops extras that this command does not name:
-uv sync --locked --extra dev --extra robot --extra browser
+uv sync --locked --extra dev --extra robot
 ```
 
-The robot libraries come from PyPI. OpenAI and Gladia keys are set in the app under **System → Schlüssel**, or with `OPENAI_API_KEY` and `GLADIA_API_KEY`. The app never receives the stored value. `NAO_BRIDGE_TOKEN` is the microphone-bridge path token.
+The robot libraries come from PyPI, Zuruf from Git (see above). OpenAI and Gladia keys are set in the app under **System → Schlüssel**, or with `OPENAI_API_KEY` and `GLADIA_API_KEY`. The app never receives the stored value. `NAO_BRIDGE_TOKEN` is the microphone-bridge path token.
 
 ## Start
 
@@ -52,15 +54,13 @@ To serve the app from this process, build [nao-fair-frontend](https://github.com
 ## Test the conversation without a NAO
 
 ```bash
-uv sync --locked --extra dev --extra browser --extra robot   # omit --extra robot for a browser-only setup
-mkdir -p -m 700 .venv/nltk_data
-uv run python -m nltk.downloader -d .venv/nltk_data punkt_tab
+uv sync --locked --extra dev --extra robot   # omit --extra robot for a browser-only setup
 ```
 
 Restart the server, open **System → Tests**, and click **Mikrofontest starten**. Browsers allow the microphone on `http://127.0.0.1:8000`, `http://localhost:8000`, or HTTPS. Set the Gladia key, and the OpenAI key when the LLM is enabled. Only one browser test can run at a time. Disconnect a connected robot first.
 
 ```bash
-uv run pytest   # with the browser extra, also a Pipecat smoke test that does not call cloud services
+uv run pytest   # includes a Pipecat smoke test that does not call cloud services
 ```
 
 CI on Linux installs every extra. The Windows job checks the API-only environment. Robot support on Windows still needs WSL or the Dev Container, and a hardware check.

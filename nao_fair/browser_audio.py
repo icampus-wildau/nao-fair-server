@@ -130,7 +130,7 @@ class BrowserTest:
         try:
             self.session = self.build_session()
         except ImportError as exc:
-            raise ApiError(503, 'Pipeline-Pakete fehlen. Im Server-Verzeichnis pip install -e ".[browser]" ausführen und den Server neu starten.') from exc
+            raise ApiError(503, 'Pipeline-Pakete fehlen. Im Server-Verzeichnis uv sync --locked ausführen und den Server neu starten.') from exc
         self.task = asyncio.create_task(self.session.run(), name="browser-pipeline")
         ready = asyncio.create_task(self.session.ready.wait())
         try:

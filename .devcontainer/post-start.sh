@@ -14,8 +14,3 @@ uv sync --locked --all-extras --compile-bytecode
 if [[ ! -e .venv ]]; then
   ln -s /opt/venv .venv
 fi
-
-if [[ ! -d /opt/venv/nltk_data/tokenizers/punkt_tab ]]; then
-  mkdir -p -m 700 /opt/venv/nltk_data
-  uv run python -m nltk.downloader -d /opt/venv/nltk_data punkt_tab
-fi

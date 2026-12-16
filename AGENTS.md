@@ -31,6 +31,10 @@ runtime/API changes. API tests use temporary stores and the test driver;
 pipeline and is distinct from that driver. Report hardware or cloud validation
 only when it was actually performed.
 
-Dependencies are registry releases in `pyproject.toml` and `uv.lock`. From this
+Dependencies are registry releases in `pyproject.toml` and `uv.lock`, except
+Zuruf: it is pinned by full commit SHA from Git in `[tool.uv.sources]` (approved in
+vschroeter/Zuruf#476/#482) and brings the only Pipecat; do not add `pipecat-ai`
+directly. Python is 3.12 only. The frontend's `zuruf-client` pin uses the same SHA;
+move both together. Do not commit an editable or sibling Zuruf. From this
 checkout, a temporary sibling overlay is `uv add --editable ../../naoqi-control`
 (likewise for the bridge client or protocol); restore both files afterward.

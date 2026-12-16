@@ -4,8 +4,7 @@
     "dockerfile": "Dockerfile"
   },
   "containerEnv": {
-    "UV_PROJECT_ENVIRONMENT": "/opt/venv",
-    "NLTK_DATA": "/opt/venv/nltk_data"
+    "UV_PROJECT_ENVIRONMENT": "/opt/venv"
   },
   "mounts": [
     "source=${localWorkspaceFolderBasename}-venv,target=/opt/venv,type=volume"
