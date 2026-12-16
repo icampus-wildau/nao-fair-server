@@ -1,5 +1,11 @@
+import json
+
+import pytest
 from fastapi.testclient import TestClient
 from nao_fair.app import create_app
+from nao_fair.operator_gateway import CONTROL_PATH, WATCH_PATH
+from operator_support import Refused, Window, refused_status, serving
+from session_support import LiveRobot, run, until
 
 
 def client_for(tmp_path):
@@ -89,3 +95,87 @@ def test_system_does_not_mark_a_disconnected_audio_stream_ready(tmp_path):
         finally:
             runtime._link=None
             runtime.connection.state='disconnected'
+
+
+# --- Roles and policy of the operator channel (vschroeter/Zuruf#493) ---------------------
+
+
+def test_a_watcher_cannot_mutate_the_robot_session(tmp_path, monkeypatch):
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot, serving(robot.app) as port:
+            await robot.connect()
+            await robot.runtime.send_message("Hallo")
+            await until(lambda: len(robot.runtime.transcript) == 2)
+            history = robot.runtime._conversation.history()
+            for path in (CONTROL_PATH, WATCH_PATH):
+                watcher = await Window.join(port, "watch", path)
+                for request_id, message in enumerate((
+                    {"type": "text", "text": "Darf ich?"},
+                    {"type": "say", "text": "Ich spreche."},
+                    {"type": "start"},
+                    {"type": "interrupt"},
+                    {"type": "clear_history"},
+                    {"type": "command", "name": "stop"},
+                )):
+                    await watcher.send({**message, "id": request_id})
+                    answer = await watcher.read_until(lambda m: m["type"] == "error")
+                    assert (answer["code"], answer["id"]) == ("not_allowed", request_id)
+                await watcher.close()
+            assert robot.runtime._conversation.history() == history
+            assert robot.runtime.conversation_state == "idle" and len(robot.runtime.transcript) == 2
+            # The watch-only route refuses a control hello.
+            with pytest.raises(Refused) as refused:
+                await Window.join(port, "control", WATCH_PATH)
+            assert refused.value.message["code"] == "forbidden_role"
+
+    run(scenario)
+
+
+def test_the_robot_session_offers_no_device_attachment(tmp_path, monkeypatch):
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot, serving(robot.app) as port:
+            await robot.connect()
+            for path in (CONTROL_PATH, WATCH_PATH):
+                with pytest.raises(Refused) as refused:
+                    await Window.join(port, "device", path, name="kiosk")
+                assert refused.value.message["code"] == "forbidden_role"
+            # No Realtime endpoints on the robot session: E1's browser test has its own.
+            for path in ("/v1/realtime", "/api/zuruf/realtime"):
+                assert await refused_status(port, path) in (403, 404)
+            assert robot.runtime._conversation is not None
+
+    run(scenario)
+
+
+def test_foreign_origins_and_hosts_are_refused(tmp_path, monkeypatch):
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot, serving(robot.app) as port:
+            await robot.connect()
+            for path in (CONTROL_PATH, WATCH_PATH):
+                assert await refused_status(port, path, origin="http://evil.example") == 403
+                assert await refused_status(port, path, origin="null") == 403
+                # DNS rebinding: a foreign Host header while Fair listens on loopback.
+                assert await refused_status(port, path, host_header="evil.example") == 403
+            # The app's own origin and the Vite dev server on this machine are admitted.
+            for origin in (f"http://127.0.0.1:{port}", "http://localhost:5173"):
+                window = await Window.join(port, "control", origin=origin)
+                await window.close()
+
+    run(scenario)
+
+
+def test_the_operator_channel_carries_no_keys(tmp_path, monkeypatch):
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot, serving(robot.app) as port:
+            robot.runtime.secrets.put("openai", "private-test-secret")
+            robot.runtime.secrets.put("gladia", "private-gladia-secret")
+            await robot.connect()
+            window = await Window.join(port, "control")
+            seen = json.dumps(window.ready) + json.dumps(robot.drain())
+            _queue, picture = robot.runtime.open_stream()
+            seen += json.dumps(picture)
+            assert "private-test-secret" not in seen and "private-gladia-secret" not in seen
+            assert set(picture["zuruf_session"]) == {"id"}
+            await window.close()
+
+    run(scenario)

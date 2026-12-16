@@ -15,6 +15,7 @@ from zuruf import ZurufProject
 
 from nao_fair.catalog import capabilities
 from nao_fair.conversation import SessionOpener
+from nao_fair.operator_gateway import CONTROL_PATH, WATCH_PATH, OperatorGateway, is_loopback
 from nao_fair.runtime import ApiError, Runtime, _validation_message
 from nao_fair.secrets import SLOTS, SecretStore
 from nao_fair.seed import seed_if_needed
@@ -67,6 +68,8 @@ def create_app(
     database = db_path or settings.db_path
     from nao_fair.programs import ProgramService
     programs = ProgramService(runtime, Path(database).parent / "known_hosts")
+    operator = OperatorGateway(local_only=is_loopback(settings.host))
+    runtime.session_listeners.append(operator.session_changed)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -74,12 +77,17 @@ def create_app(
 
         runtime.attach_loop(asyncio.get_running_loop())
         yield
+        await operator.shutdown()
         await runtime.shutdown()
 
     app = FastAPI(title="NAO Fair", lifespan=lifespan)
     app.state.runtime = runtime
     app.state.programs = programs
+    app.state.operator = operator
     app.include_router(router)
+    # The operator channel: Zuruf's control/watch protocol on the robot's session (#493).
+    app.add_api_websocket_route(CONTROL_PATH, operator.control)
+    app.add_api_websocket_route(WATCH_PATH, operator.watch)
     frontend_dir = settings.frontend_dir.resolve()
     frontend_index = (frontend_dir / "index.html").resolve()
     if serve_frontend and frontend_index.is_relative_to(frontend_dir) and frontend_index.is_file():

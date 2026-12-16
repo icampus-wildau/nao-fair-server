@@ -15,6 +15,8 @@ For domain changes, read [GLOSSARY.md](GLOSSARY.md) and the affected section of
   the booth's prompt sections).
 - `conversation.py` wraps the robot's one embedded Zuruf session; `runtime.py` opens
   and closes it and turns its events into the conversation state and lines.
+  `operator_gateway.py` mounts Zuruf's control/watch gateway on that session
+  ([Operator channels](docs/behavior.md#operator-channels)).
   `robot/device.py` is the `Nao` Zuruf device; `robot/live.py` adapts real NAOqi and
   the microphone stream. `browser_test.py` owns the browser
   microphone test (its own Zuruf session and Realtime gateway). `booth/` is the old

@@ -161,8 +161,10 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
   robot does not disconnect. A connection shows a robot name only while attached.
 - The four conversation states come from the backend. A disconnected app shows
   Idle. Opening/reconnecting a browser receives a `picture` with connection,
-  applied configuration, conversation state, known robots, and finished
-  transcript lines. Press flashes, drafts, and secret values are not replayed.
+  applied configuration, conversation state, known robots, the running robot
+  session (`zuruf_session`) and finished transcript lines. Press flashes, drafts,
+  and secret values are not replayed. The two channels are in
+  [Operator channels](#operator-channels).
 - Transcript lives in server memory until D2 renders the gateway history. Disconnect,
   a different robot, a cleared conversation (including Zuruf's idle reset), a robot or
   LLM Apply, or restarting the server clears it; a browser reload
@@ -237,6 +239,63 @@ them itself where a robot or language Apply should forget them.
 Sources: `runtime.py`, `conversation.py`, `robot/device.py`; tests in
 `test_apply_stop_modes.py`, `test_manual_message.py`, `test_mvp_validation.py`,
 `test_migration_baseline.py`.
+
+## Operator channels
+
+An operator window uses two sockets on the app's own origin (vschroeter/Zuruf#493).
+Decisions vschroeter/Zuruf#478 and #480: the conversation comes from Zuruf's gateway, the
+rest stays on Fair's channel.
+
+| | Fair channel `/api/events` | Operator channel `/api/zuruf` (`/api/zuruf/watch`) |
+|---|---|---|
+| Protocol | Fair's JSON events with `sequence`, a `picture` first | [Zuruf's WebSocket protocol](https://github.com/vschroeter/Zuruf/blob/5eb870273281bb2599dc52a211768adfefc9bbca/docs/reference/websocket-protocol.md) version 1, `zuruf-client` |
+| Exists | always | only while the robot's session is open |
+| Carries | connection, known robots, applied configuration and revision, robot readiness (bridge, autostart), touch presses, dialog and action results (`action.completed`, `action.failed`), program install, which robot session runs (`zuruf.session`) | the session's state, display state, turns with revisions, follow-up, errors, presence, and on join a `ready.snapshot` with the running turn and the retained history |
+| Roles | none | `control` or `watch` on `/api/zuruf`; `watch` only on `/api/zuruf/watch`; never `device` |
+| Mutations | Fair's HTTP routes, the one place for app actions | none from the app (see below) |
+
+Still on the Fair channel until D2 (vschroeter/Zuruf#494): the conversation relay
+`conversation.state_changed`, `transcript.message`, `transcript.replaced` and the picture's
+`conversation_state` and `transcript`. **Removed in D2**, in the same change that renders
+them from `zuruf-client`. Fair keeps the state it needs for dispatch (toggle, Standby,
+dialog reset) internal.
+
+Fair channel only, never on the operator channel: connections, configuration and drafts,
+dialog position, touch, Standby and Armed, the browser microphone test.
+
+**Session availability.** `zuruf.session` (`session`: `{"id"}` or `null`) and the
+picture's `zuruf_session` name the robot's open session by an opaque id, new for every
+session; they carry no key, address or project. The operator channel follows it:
+
+| Situation | Operator channel |
+|---|---|
+| No robot, robot connecting, session still opening or failed to open | upgrade refused with HTTP 503; `zuruf-client` retries with backoff |
+| Session open | `hello` with `role` `control` or `watch` gets `ready` with the snapshot |
+| Session closes or is replaced (disconnect, NAOqi loss, robot switch, reopen after a failed Apply) | open sockets close with 1012; `zuruf-client` rejoins at once and gets 503 until the next session, whose snapshot starts empty. Nothing of the old session reaches a window afterwards |
+| Robot or language Apply | the same session runs on (`session.apply`); windows stay joined and see `history_cleared` |
+| Server shutdown | sockets close with 1001 before the session closes |
+| An operator window closes | nothing: the robot, the session and its history stay (`on_leave = "keep"`) |
+
+**Roles and policy.** A `watch` client gets every event but no message that changes the
+session (`not_allowed`); a `control` hello on `/api/zuruf/watch` and any `device` hello get
+`forbidden_role` (4403). The robot's `Nao` device brings the microphone, so the session has
+no device slot, and no Realtime endpoint is mounted for it. The upgrade is refused with
+403 for a foreign `Origin` (only the app's own origin and pages from this machine, such as
+the Vite dev server, are admitted; also `null`) and, while Fair listens on loopback, for a
+Host header that names another machine. There is no token: the app has no login and binds
+to localhost.
+
+**One place for app actions.** Start, stop, stop-and-clear, typed messages, Apply and
+dialog actions go through Fair's HTTP routes (`runtime.py` dispatch, the tables above), so
+one operator action is one session command and one transcript update. The operator app
+joins as `control` but sends no `start`, `finish`, `text`, `say`, `interrupt`,
+`clear_history` or `command`: they would bypass Fair's checks (service modes, 409 rules,
+follow-up closing). A control client's `start`/`finish` works the robot's own microphone,
+never a Realtime device; the browser test uses its own isolated session and device
+activation (E1, vschroeter/Zuruf#496).
+
+Sources: `operator_gateway.py`, `runtime.py` (`session_listeners`, `zuruf.session`),
+`app.py`; tests in `test_event_stream.py`, `test_operator_ux.py`.
 
 ## Gestures and actions
 

@@ -7,12 +7,13 @@ import json
 import logging
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from collections.abc import Callable
 from typing import Any
 
 from pydantic import ValidationError
-from zuruf import ERROR_MESSAGES, Credentials, SessionEvent, ZurufProject
+from zuruf import ERROR_MESSAGES, Credentials, SessionEvent, ZurufProject, ZurufSession
 
 from nao_fair.catalog import SENSOR_IDS
 from nao_fair.compose import (
@@ -127,6 +128,10 @@ class Runtime:
         self._conversation: Conversation | None = None
         self._conversation_task: asyncio.Task | None = None
         self._mirrored: list[tuple[str, str]] = []
+        # The operator channel follows the open session (vschroeter/Zuruf#493): listeners get
+        # the session or None; windows see only an opaque id (`zuruf.session`, picture).
+        self.session_listeners: list[Callable[[ZurufSession | None], None]] = []
+        self.zuruf_session: dict[str, str] | None = None
         # One Apply at a time: the revision check, the session switch and the commit.
         self._apply_lock = asyncio.Lock()
         self.browser_test: Any = None
@@ -171,6 +176,7 @@ class Runtime:
             "connection": self.connection.model_dump(mode="json"),
             "conversation_state": self.conversation_state,
             "transcript": list(self.transcript),
+            "zuruf_session": None if self.zuruf_session is None else dict(self.zuruf_session),
             "applied": self.applied.model_dump(mode="json"),
             "active_setup_id": self.active_setup_id,
             "autostart_synced": self._autostart_synced,
@@ -589,6 +595,7 @@ class Runtime:
             if current:
                 self._conversation = conversation
                 self._mirrored = []
+                self._publish_session_locked(conversation.session)
         if not current:
             # Teardown came while the session opened: close it, nothing saw it.
             await conversation.close()
@@ -601,6 +608,8 @@ class Runtime:
             conversation, self._conversation = self._conversation, None
             opening, self._conversation_task = self._conversation_task, None
             self._mirrored = []
+            if conversation is not None:
+                self._publish_session_locked(None)
         if opening is not None and not opening.done() and opening is not asyncio.current_task():
             try:
                 # A session that is half open closes itself once it sees it is stale.
@@ -612,6 +621,16 @@ class Runtime:
                 pass
         if conversation is not None:
             await conversation.close()
+
+    def _publish_session_locked(self, session: ZurufSession | None) -> None:
+        """Hand the open session (or its end) to the operator channel and name it to the windows."""
+        self.zuruf_session = None if session is None else {"id": uuid.uuid4().hex[:12]}
+        for listener in self.session_listeners:
+            try:
+                listener(session)
+            except Exception:
+                logger.exception("The operator channel could not follow the session")
+        self.hub.emit("zuruf.session", session=self.zuruf_session and dict(self.zuruf_session))
 
     async def _restart_conversation(self) -> None:
         """Close a session still opening (or none) and open one with the applied project.
