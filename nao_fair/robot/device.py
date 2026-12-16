@@ -3,12 +3,9 @@
 The device of vschroeter/Zuruf#486 and #489: it hears through the link's microphone
 bridge, speaks each answer sentence with the robot's own TTS and shows the session's
 four display states on the face LEDs. The head buttons are bound by ``LiveLink`` and
-mapped to actions by ``Runtime`` (they call the session's public operations). Seams:
-
-- C3 (#490): native sentence delivery with bounded cancellation, pronunciation and
-  per-device volume/speed/language; ``speak`` calls ``LiveLink.say_answer`` once per
-  sentence until then.
-- C4 (#491): gestures as ``@action`` methods of this class.
+mapped to actions by ``Runtime`` (they call the session's public operations).
+``speak`` delivers sentence by sentence through ``LiveLink.say_answer`` with bounded
+cancellation (#490); the four gestures are ``@action`` methods from ``Gestures`` (#491).
 """
 
 from __future__ import annotations
@@ -67,10 +64,24 @@ class Nao(Gestures, ZurufDevice):
         return self.link.microphone
 
     async def speak(self, answer: AnswerStream) -> None:
-        # Fetching the next sentence confirms the previous one as spoken; a
-        # cancellation (interrupt, close) stops the robot's speech in say_answer.
+        """Speak an answer, a ``say`` line or spoken feedback sentence by sentence (#490).
+
+        Fetching a sentence reports that it starts to sound, fetching the next one that
+        the robot finished it, so ``say_answer`` returns only once ALTextToSpeech ended
+        the sentence. After a cut the history keeps the finished sentences and the one
+        in progress, marked as cut off. Sentences, not ``chunks()``: a chunk may hold 5
+        sentences or 400 characters and would count as heard as a whole.
+        ``answer.spoken`` is not used: NAOqi's word events are not known to follow the
+        loudspeaker (docs/behavior.md, "Answer speech").
+
+        ``sentence.text`` is the sentence as generated; ``say_answer`` applies the NAO's
+        pronunciation once, to the spoken copy only. Volume, speed and TTS language are
+        the robot's own applied settings (``LiveLink._prepare_audio``). A cancellation
+        stops the native playback in ``say_answer``; a failure raises, so the session
+        ends the turn with ``device_error``.
+        """
         async for sentence in answer.sentences():
-            await self.link.say_answer(sentence.spoken_text or sentence.text)
+            await self.link.say_answer(sentence.text)
 
     # -- eyes
 
