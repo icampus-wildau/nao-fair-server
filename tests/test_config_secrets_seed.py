@@ -22,10 +22,10 @@ def _robot_draft(applied: dict, **changes) -> dict:
         "microphone_enabled",
         "stt_enabled",
         "llm_enabled",
-        "listening_timeout_secs",
-        "context_reset_timeout_secs",
-        "thinking_timeout_secs",
-        "unmute_delay_secs",
+        "listen_seconds",
+        "history_reset_seconds",
+        "response_timeout_seconds",
+        "follow_up_delay_seconds",
     )
     draft = {name: applied[name] for name in fields}
     draft.update(changes)
@@ -127,6 +127,15 @@ def test_secrets_never_echo_and_blank_put_does_not_clear(tmp_path, monkeypatch) 
         with client.websocket_connect("/api/events") as ws:
             picture = ws.receive_json()
         assert secret not in json.dumps(picture)
+        runtime = app.state.runtime
+        credentials = runtime.credentials()
+        assert credentials == {"OPENAI_API_KEY": secret}
+        assert secret not in repr(credentials)
+        project = runtime.project()
+        assert secret not in json.dumps(project.data(defaults=True))
+        services = {check.part: check.ok for check in project.check(credentials).services}
+        assert services["llm"]  # the operator key counts
+        assert not services["stt"]  # no Gladia key anywhere
         blank = client.put("/api/secrets/openai", json={"value": "   "})
         assert blank.status_code == 400
         assert client.get("/api/secrets").json()["slots"][0]["status"] == "console"
@@ -134,6 +143,7 @@ def test_secrets_never_echo_and_blank_put_does_not_clear(tmp_path, monkeypatch) 
         assert removed.status_code == 200
         assert removed.json() == {"slot": "openai", "status": "environment"}
         assert secret not in removed.text
+        assert runtime.credentials() == {"OPENAI_API_KEY": "env-secret-value"}
 
 
 def test_seed_runs_once_and_a_scenario_survives_restart(tmp_path) -> None:

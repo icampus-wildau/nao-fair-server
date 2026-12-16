@@ -11,9 +11,15 @@ from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import ValidationError
+from zuruf import Credentials, ZurufProject
 
 from nao_fair.catalog import SENSOR_IDS
-from nao_fair.compose import enabled_replacements, prompt_sections
+from nao_fair.compose import (
+    compose_project,
+    enabled_replacements,
+    project_credentials,
+    prompt_sections,
+)
 from nao_fair.dialog import active_dialog, dialog_dict, line_ids, position_for, reconcile, step
 from nao_fair.events import EventHub
 from nao_fair.models import (
@@ -519,7 +525,7 @@ class Runtime:
 
     def _arm_timer_locked(self) -> None:
         loop = self._loop
-        timeout = float(self.applied.context_reset_timeout_secs)
+        timeout = float(self.applied.history_reset_seconds)
         should = self.connection.state == "connected" and self.conversation_state == "idle"
         if loop is None or not loop.is_running():
             return
@@ -1076,6 +1082,19 @@ class Runtime:
 
     def replacement_pairs(self, applied: Applied) -> list[tuple[str, str]]:
         return enabled_replacements(applied)
+
+    def project(self, robot_name: str | None = None) -> ZurufProject:
+        """The conversation's Zuruf project from the applied snapshot, for robot and browser.
+
+        ``robot_name`` is the connected robot's; the browser test passes none (NAO).
+        """
+        with self.lock:
+            applied, content = self.applied, dict(self.applied_content)
+        return compose_project(applied, content, robot_name)
+
+    def credentials(self) -> Credentials:
+        """The session's cloud keys; operator secrets win over the environment."""
+        return project_credentials(self.secrets)
 
 
 class _Aborted(Exception):

@@ -1,0 +1,34 @@
+# The packaged base of every NAO Fair conversation (robot and browser test).
+# `compose.py` applies the applied scenario as a ProjectOverlay on top of it; the
+# operator never edits this file. Decisions: vschroeter/Zuruf#477, #479.
+schema_version = 2
+name = "NAO Fair"
+language = "de"
+
+[assistant]
+name = "NAO"
+
+[services.stt]
+provider = "gladia"
+
+[services.llm]
+provider = "openai"
+api = "responses"
+
+# The robot and the browser speak themselves; no TTS service runs in the session.
+[services.tts]
+provider = "fake"
+
+[session]
+activation = "manual"  # head buttons and operator actions, no wakeword
+turn_detection = "smart_turn"
+follow_up = true
+barge_in = false  # no voice interruption while the NAO speaks
+
+[session.commands]
+enabled = ["stop"]
+stop_clears_history = true  # the spoken stop clears the conversation (#479)
+
+[providers.clock]
+kind = "clock"
+options = { timezone = "Europe/Berlin" }

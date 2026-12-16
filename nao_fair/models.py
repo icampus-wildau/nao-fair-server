@@ -21,6 +21,7 @@ from nao_fair.catalog import (
     GLADIA_REGIONS,
     LANGUAGE_PATTERN,
     SENSOR_IDS,
+    SPEECH_SPEED_RANGE,
     TIMING_RANGES,
 )
 
@@ -55,12 +56,15 @@ def _ranged(name: str, kind: type) -> object:
     return Annotated[kind, BeforeValidator(partial(_number, name))]
 
 
-ListeningSeconds = _ranged("listening_timeout_secs", float)
-ContextResetSeconds = _ranged("context_reset_timeout_secs", float)
-ThinkingSeconds = _ranged("thinking_timeout_secs", float)
-UnmuteSeconds = _ranged("unmute_delay_secs", float)
-EndpointingSeconds = _ranged("gladia_endpointing", float)
-MaxUtteranceSeconds = _ranged("gladia_max_utterance_secs", int)
+ListenSeconds = _ranged("listen_seconds", float)
+HistoryResetSeconds = _ranged("history_reset_seconds", float)
+ResponseTimeoutSeconds = _ranged("response_timeout_seconds", float)
+FollowUpDelaySeconds = _ranged("follow_up_delay_seconds", float)
+EndpointingSeconds = _ranged("endpointing_seconds", float)
+MaxUtteranceSeconds = _ranged("max_utterance_seconds", int)
+SpeechSpeed = Annotated[
+    int, Field(ge=SPEECH_SPEED_RANGE["min"], le=SPEECH_SPEED_RANGE["max"])
+]
 GladiaRegion = Annotated[str, AfterValidator(_region)]
 LanguageCode = Annotated[str, AfterValidator(_language)]
 
@@ -272,24 +276,24 @@ def default_triggers() -> dict[str, dict]:
 class Applied(ApiModel):
     revision: int = Field(ge=1)
     volume: int = Field(ge=0, le=100)
-    speech_speed: int = Field(ge=50, le=400)
+    speech_speed: SpeechSpeed
     tts_language: LanguageCode
     posture: PostureName
     microphone_enabled: bool
     stt_enabled: bool
     llm_enabled: bool
-    listening_timeout_secs: ListeningSeconds
-    context_reset_timeout_secs: ContextResetSeconds
-    thinking_timeout_secs: ThinkingSeconds
-    unmute_delay_secs: UnmuteSeconds
+    listen_seconds: ListenSeconds
+    history_reset_seconds: HistoryResetSeconds
+    response_timeout_seconds: ResponseTimeoutSeconds
+    follow_up_delay_seconds: FollowUpDelaySeconds
     llm_model: str = Field(min_length=1)
     temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
     max_tokens: int | None = Field(default=None, ge=1, le=128000)
-    gladia_region: GladiaRegion
-    gladia_endpointing: EndpointingSeconds
-    gladia_max_utterance_secs: MaxUtteranceSeconds
-    gladia_audio_enhancer: bool
-    gladia_language: LanguageCode
+    region: GladiaRegion
+    endpointing_seconds: EndpointingSeconds
+    max_utterance_seconds: MaxUtteranceSeconds
+    audio_enhancer: bool
+    language: LanguageCode
     system_prompt_id: str = Field(min_length=1)
     knowledge_ids: list[str]
     local_context_id: str | None = Field(default=None, min_length=1)
@@ -328,7 +332,7 @@ class Connection(ApiModel):
 
 class AudioUpdate(ApiModel):
     volume: int | None = Field(default=None, ge=0, le=100)
-    speech_speed: int | None = Field(default=None, ge=50, le=200)
+    speech_speed: SpeechSpeed | None = None
 
     @model_validator(mode="after")
     def has_update(self) -> AudioUpdate:
@@ -339,27 +343,27 @@ class AudioUpdate(ApiModel):
 
 class RobotDraft(ApiModel):
     volume: int = Field(ge=0, le=100)
-    speech_speed: int = Field(ge=50, le=400)
+    speech_speed: SpeechSpeed
     tts_language: LanguageCode
     posture: PostureName
     microphone_enabled: bool
     stt_enabled: bool
     llm_enabled: bool
-    listening_timeout_secs: ListeningSeconds
-    context_reset_timeout_secs: ContextResetSeconds
-    thinking_timeout_secs: ThinkingSeconds
-    unmute_delay_secs: UnmuteSeconds
+    listen_seconds: ListenSeconds
+    history_reset_seconds: HistoryResetSeconds
+    response_timeout_seconds: ResponseTimeoutSeconds
+    follow_up_delay_seconds: FollowUpDelaySeconds
 
 
 class LlmDraft(ApiModel):
     llm_model: str = Field(min_length=1)
     temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
     max_tokens: int | None = Field(default=None, ge=1, le=128000)
-    gladia_region: GladiaRegion
-    gladia_endpointing: EndpointingSeconds
-    gladia_max_utterance_secs: MaxUtteranceSeconds
-    gladia_audio_enhancer: bool
-    gladia_language: LanguageCode
+    region: GladiaRegion
+    endpointing_seconds: EndpointingSeconds
+    max_utterance_seconds: MaxUtteranceSeconds
+    audio_enhancer: bool
+    language: LanguageCode
     system_prompt_id: str = Field(min_length=1)
     knowledge_ids: list[str]
     local_context_id: str | None = Field(default=None, min_length=1)

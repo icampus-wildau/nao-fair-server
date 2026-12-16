@@ -66,23 +66,44 @@ def _scenario_body(applied: dict, name: str, **changes) -> dict:
 def test_capabilities_share_the_catalog(client):
     body = client.get("/api/robot/capabilities").json()
     assert body["timing_ranges"] == catalog.TIMING_RANGES
+    assert body["speech_speed_range"] == {"min": 50, "max": 400, "step": 1}
     assert body["gladia_regions"] == ["eu-west", "us-west"]
     assert body["language_pattern"] == catalog.LANGUAGE_PATTERN
+
+
+def test_settings_carry_zurufs_names():
+    names = set(Applied.model_fields)
+    assert {"listen_seconds", "follow_up_delay_seconds", "history_reset_seconds",
+            "response_timeout_seconds", "region", "endpointing_seconds",
+            "max_utterance_seconds", "audio_enhancer", "language"} <= names
+    assert not [name for name in names if name.startswith("gladia_") or name.endswith("_secs")]
+
+
+@pytest.mark.parametrize("model", ["robot", "audio"])
+def test_speech_speed_has_one_range(client, model):
+    applied = _applied(client)
+    for value, accepted in ((50, True), (400, True), (49, False), (401, False)):
+        if model == "audio":
+            response = client.patch("/api/robot/audio", json={"speech_speed": value})
+        else:
+            response = _apply(client, "robot", _robot(applied, speech_speed=value), applied["revision"])
+        assert (response.status_code == 200) is accepted, (value, response.text)
+        applied = _applied(client)
 
 
 @pytest.mark.parametrize(
     ("screen", "key", "value"),
     [
-        ("robot", "listening_timeout_secs", 0.1),
-        ("robot", "listening_timeout_secs", 60),
-        ("robot", "unmute_delay_secs", 0),
-        ("robot", "unmute_delay_secs", 2),
-        ("llm", "gladia_endpointing", 0.01),
-        ("llm", "gladia_endpointing", 10),
-        ("llm", "gladia_max_utterance_secs", 5),
-        ("llm", "gladia_max_utterance_secs", 60),
-        ("llm", "gladia_region", "us-west"),
-        ("llm", "gladia_language", "en"),
+        ("robot", "listen_seconds", 0.1),
+        ("robot", "listen_seconds", 60),
+        ("robot", "follow_up_delay_seconds", 0),
+        ("robot", "follow_up_delay_seconds", 2),
+        ("llm", "endpointing_seconds", 0.01),
+        ("llm", "endpointing_seconds", 10),
+        ("llm", "max_utterance_seconds", 5),
+        ("llm", "max_utterance_seconds", 60),
+        ("llm", "region", "us-west"),
+        ("llm", "language", "en"),
     ],
 )
 def test_boundary_values_are_accepted(client, screen, key, value):
@@ -96,23 +117,23 @@ def test_boundary_values_are_accepted(client, screen, key, value):
 @pytest.mark.parametrize(
     ("screen", "key", "value", "needle"),
     [
-        ("robot", "listening_timeout_secs", 0, "0.1 to 60"),
-        ("robot", "listening_timeout_secs", 60.5, "0.1 to 60"),
-        ("robot", "unmute_delay_secs", 2.1, "0 to 2"),
-        ("robot", "unmute_delay_secs", -0.1, "0 to 2"),
-        ("robot", "unmute_delay_secs", "0.3", "number"),
+        ("robot", "listen_seconds", 0, "0.1 to 60"),
+        ("robot", "listen_seconds", 60.5, "0.1 to 60"),
+        ("robot", "follow_up_delay_seconds", 2.1, "0 to 2"),
+        ("robot", "follow_up_delay_seconds", -0.1, "0 to 2"),
+        ("robot", "follow_up_delay_seconds", "0.3", "number"),
         ("robot", "tts_language", "de-DE", "language code"),
-        ("llm", "gladia_endpointing", 0, "0.01 to 10"),
-        ("llm", "gladia_endpointing", 10.5, "0.01 to 10"),
-        ("llm", "gladia_max_utterance_secs", 4, "5 to 60"),
-        ("llm", "gladia_max_utterance_secs", 61, "5 to 60"),
-        ("llm", "gladia_max_utterance_secs", 10.5, "whole number"),
-        ("llm", "gladia_max_utterance_secs", 10.0, "whole number"),
-        ("llm", "gladia_max_utterance_secs", True, "number"),
-        ("llm", "gladia_region", "eu", "eu-west, us-west"),
-        ("llm", "gladia_region", "", "eu-west, us-west"),
-        ("llm", "gladia_language", "DE", "language code"),
-        ("llm", "gladia_language", "deu", "language code"),
+        ("llm", "endpointing_seconds", 0, "0.01 to 10"),
+        ("llm", "endpointing_seconds", 10.5, "0.01 to 10"),
+        ("llm", "max_utterance_seconds", 4, "5 to 60"),
+        ("llm", "max_utterance_seconds", 61, "5 to 60"),
+        ("llm", "max_utterance_seconds", 10.5, "whole number"),
+        ("llm", "max_utterance_seconds", 10.0, "whole number"),
+        ("llm", "max_utterance_seconds", True, "number"),
+        ("llm", "region", "eu", "eu-west, us-west"),
+        ("llm", "region", "", "eu-west, us-west"),
+        ("llm", "language", "DE", "language code"),
+        ("llm", "language", "deu", "language code"),
     ],
 )
 def test_out_of_range_apply_names_the_field_and_changes_nothing(client, screen, key, value, needle):
@@ -130,7 +151,7 @@ def test_invalid_apply_keeps_the_previous_session(client):
     applied = _applied(client)
     snapshot = runtime.prompt_snapshot
     state = runtime.conversation_state
-    bad = _llm(applied, gladia_max_utterance_secs=12.5, llm_model="other")
+    bad = _llm(applied, max_utterance_seconds=12.5, llm_model="other")
     assert _apply(client, "llm", bad, applied["revision"]).status_code == 422
     assert runtime.applied.llm_model == applied["llm_model"]
     assert runtime.prompt_snapshot == snapshot
@@ -140,9 +161,9 @@ def test_invalid_apply_keeps_the_previous_session(client):
 
 def test_scenario_save_rejects_invalid_settings_without_storing(client):
     applied = _applied(client)
-    response = client.post("/api/scenarios", json=_scenario_body(applied, "Kaputt", gladia_region="eu"))
+    response = client.post("/api/scenarios", json=_scenario_body(applied, "Kaputt", region="eu"))
     assert response.status_code == 422
-    assert "gladia_region" in response.text
+    assert "region" in response.text
     assert client.get("/api/scenarios").json() == []
 
 
@@ -151,19 +172,19 @@ def test_new_scenario_round_trips_through_store_and_apply(client):
     body = _scenario_body(
         applied,
         "Englisch",
-        gladia_region="us-west",
-        gladia_endpointing=0.25,
-        gladia_max_utterance_secs=20,
-        gladia_language="en",
+        region="us-west",
+        endpointing_seconds=0.25,
+        max_utterance_seconds=20,
+        language="en",
     )
     created = client.post("/api/scenarios", json=body)
     assert created.status_code == 200, created.text
     stored = client.get(f"/api/scenarios/{created.json()['id']}").json()
-    for key in ("gladia_region", "gladia_endpointing", "gladia_max_utterance_secs", "gladia_language"):
+    for key in ("region", "endpointing_seconds", "max_utterance_seconds", "language"):
         assert stored[key] == body[key]
     response = _apply(client, "llm", _llm(stored), applied["revision"])
     assert response.status_code == 200
-    assert response.json()["applied"]["gladia_max_utterance_secs"] == 20
+    assert response.json()["applied"]["max_utterance_seconds"] == 20
 
 
 def test_fresh_store_applied_validates_and_round_trips(client):
@@ -171,8 +192,8 @@ def test_fresh_store_applied_validates_and_round_trips(client):
     assert Applied.model_validate(applied).model_dump(mode="json") == applied
     for name, spec in catalog.TIMING_RANGES.items():
         assert spec["min"] <= applied[name] <= spec["max"], name
-    assert applied["gladia_region"] in catalog.GLADIA_REGIONS
-    assert isinstance(applied["gladia_max_utterance_secs"], int)
+    assert applied["region"] in catalog.GLADIA_REGIONS
+    assert isinstance(applied["max_utterance_seconds"], int)
     assert _apply(client, "robot", _robot(applied), applied["revision"]).status_code == 200
 
 
@@ -188,6 +209,6 @@ def test_seed_does_not_import_the_booth():
 
 def test_errors_never_echo_values(client):
     applied = _applied(client)
-    response = _apply(client, "llm", _llm(applied, gladia_region="sk-secret-value"), applied["revision"])
+    response = _apply(client, "llm", _llm(applied, region="sk-secret-value"), applied["revision"])
     assert response.status_code == 422
     assert "sk-secret-value" not in response.text

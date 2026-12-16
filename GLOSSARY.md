@@ -51,7 +51,7 @@ The configuration currently used by the backend.
 _Avoid_: Selected scenario
 
 **Settings contract**:
-The one table of accepted values for timing, Gladia region, Gladia limits and language codes in `catalog.py`. The server, scenario save, Apply and the Studio all use it, and it lies inside Zuruf's limits. An invalid value is rejected with its field name and range, never clamped.
+The one table of accepted values for timing, speech speed, Gladia region, Gladia limits and language codes in `catalog.py`, keyed by Zuruf's setting names. The server, scenario save, Apply and the Studio all use it, and it lies inside Zuruf's limits. An invalid value is rejected with its field name and range, never clamped.
 _Avoid_: Clamping, schema migration
 
 **Scenario**:

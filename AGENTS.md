@@ -10,7 +10,9 @@ For domain changes, read [GLOSSARY.md](GLOSSARY.md) and the affected section of
   Update frontend API types and consumers when changing that contract.
 - `runtime.py` owns applied state, connection and conversation lifecycle, event
   publication, and action dispatch. `store.py` owns SQLite persistence and legacy
-  scenario migration; `compose.py` builds prompt sections.
+  scenario migration; `compose.py` composes the conversation's Zuruf project from
+  the packaged `zuruf.toml`, the applied snapshot and the secrets (and still builds
+  the booth's prompt sections).
 - `robot/live.py` adapts real NAOqi and the microphone stream; `booth/` owns the
   fair conversation. The standalone `nao-pipe-cat-devcontainer` is not imported.
 - `touch.py` and `dialog.py` have Python 2.7 counterparts in
@@ -18,7 +20,7 @@ For domain changes, read [GLOSSARY.md](GLOSSARY.md) and the affected section of
   the robot's `contract.py`, `engine.py`, and `service.py`.
 - Built-in defaults in `seed.py` and `defaults.py` affect new databases only;
   `booth/config.py` is the old pipeline's own config. Setting ranges live only in
-  `catalog.py` (`TIMING_RANGES`, `GLADIA_REGIONS`, `LANGUAGE_PATTERN`). Use temporary test data to verify them;
+  `catalog.py` (`TIMING_RANGES`, `SPEECH_SPEED_RANGE`, `GLADIA_REGIONS`, `LANGUAGE_PATTERN`). Use temporary test data to verify them;
   preserve the operator's `data/` directory and secrets.
 - `active_setup_id`, legacy preset/setup models, and store methods remain for
   compatibility. The current API exposes scenarios; these names are not a reason

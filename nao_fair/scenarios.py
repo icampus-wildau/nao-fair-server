@@ -88,11 +88,11 @@ def _apply_preset(data: dict, slot: str, payload: dict) -> None:
             "llm_model",
             "temperature",
             "max_tokens",
-            "gladia_region",
-            "gladia_endpointing",
-            "gladia_max_utterance_secs",
-            "gladia_audio_enhancer",
-            "gladia_language",
+            "region",
+            "endpointing_seconds",
+            "max_utterance_seconds",
+            "audio_enhancer",
+            "language",
         ):
             if field not in payload:
                 raise ValueError(f"llm preset missing {field}")

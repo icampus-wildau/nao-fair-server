@@ -19,10 +19,10 @@ def _robot_draft(applied: dict, **changes) -> dict:
         "microphone_enabled",
         "stt_enabled",
         "llm_enabled",
-        "listening_timeout_secs",
-        "context_reset_timeout_secs",
-        "thinking_timeout_secs",
-        "unmute_delay_secs",
+        "listen_seconds",
+        "history_reset_seconds",
+        "response_timeout_seconds",
+        "follow_up_delay_seconds",
     )
     draft = {name: applied[name] for name in fields}
     draft.update(changes)
@@ -122,12 +122,12 @@ def test_event_stream_picture_then_live_reports(tmp_path) -> None:
         assert caps["voices"] == []
         assert caps["battery"] is False
         assert set(caps["timing_ranges"]) == {
-            "listening_timeout_secs",
-            "context_reset_timeout_secs",
-            "thinking_timeout_secs",
-            "unmute_delay_secs",
-            "gladia_endpointing",
-            "gladia_max_utterance_secs",
+            "listen_seconds",
+            "history_reset_seconds",
+            "response_timeout_seconds",
+            "follow_up_delay_seconds",
+            "endpointing_seconds",
+            "max_utterance_seconds",
         }
 
 

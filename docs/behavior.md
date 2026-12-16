@@ -50,23 +50,55 @@ Nothing is clamped: an invalid value is a HTTP 422 whose message names the field
 and the range, returned before any applied state, session or stored row changes.
 Messages carry no submitted value, so they cannot echo a key.
 
-| Field | Accepted | Zuruf name and range |
-|---|---|---|
-| `listening_timeout_secs` | 0.1 to 60 s | `[session] listen_seconds`, above 0 to 60 |
-| `unmute_delay_secs` | 0 to 2 s | `[session] follow_up_delay_seconds`, 0 to 2 |
-| `context_reset_timeout_secs` | 1 to 3600 s | `history_reset_seconds`, 0 to 86400 |
-| `thinking_timeout_secs` | 1 to 180 s | `response_timeout_seconds`, above 0 to 300 |
-| `gladia_region` | `eu-west`, `us-west` | `[services.stt.options] region` |
-| `gladia_endpointing` | 0.01 to 10 s | `endpointing_seconds` |
-| `gladia_max_utterance_secs` | whole number 5 to 60 s (no `10.0`, no `10.5`) | `max_utterance_seconds` |
-| `gladia_language`, `tts_language` | two lowercase letters, e.g. `de` | `language` (ISO 639-1) |
-| `temperature`, `max_tokens` | 0 to 2; whole number 1 to 128000 | model options |
+The applied fields carry Zuruf's names (no aliases):
 
-The field names stay while the booth pipeline reads them; the move to Zuruf's names
-comes with its replacement. Zuruf's cross-field rule (`listen_seconds` below
-`max_input_seconds`, default 120 s) holds for every accepted value. Data written
-under older, wider ranges (for example region `eu` or 120 s utterances) is not
-upgraded: an old database is recreated.
+| Field | Accepted | Zuruf setting and range |
+|---|---|---|
+| `listen_seconds` | 0.1 to 60 s | `[session] listen_seconds`, above 0 to 60 |
+| `follow_up_delay_seconds` | 0 to 2 s | `[session] follow_up_delay_seconds`, 0 to 2 |
+| `history_reset_seconds` | 1 to 3600 s | `[session] history_reset_seconds`, 0 to 86400 |
+| `response_timeout_seconds` | 1 to 180 s | `[session] response_timeout_seconds`, above 0 to 300 |
+| `region` | `eu-west`, `us-west` | `[services.stt.options] region` |
+| `endpointing_seconds` | 0.01 to 10 s | `[services.stt.options] endpointing_seconds` |
+| `max_utterance_seconds` | whole number 5 to 60 s (no `10.0`, no `10.5`) | `[services.stt.options] max_utterance_seconds` |
+| `audio_enhancer` | true/false | `[services.stt.options] audio_enhancer` |
+| `language` | two lowercase letters, e.g. `de` | `language` (ISO 639-1) |
+| `tts_language` | two lowercase letters | the NAO's own TTS, stays with Fair |
+| `speech_speed` | whole number 50 to 400 % (`catalog.SPEECH_SPEED_RANGE`) | the NAO's own TTS, stays with Fair |
+| `temperature`, `max_tokens` | 0 to 2; whole number 1 to 128000 | `[services.llm]` |
+
+`speech_speed` has one range for Apply, the audio slider and the Studio: NAO's
+ALTextToSpeech accepts its `speed` parameter from 50 to 400 %, and the browser test
+maps it to a speech rate of 0.5 to 4. Zuruf's cross-field rule (`listen_seconds`
+below `max_input_seconds`, default 120 s) holds for every accepted value. Data
+written under older names or wider ranges (for example `listening_timeout_secs` or
+region `eu`) is not upgraded: an old database is recreated.
+
+### The conversation's Zuruf project
+
+`compose.py` builds the one project for the robot and the browser test
+(`Runtime.project(robot_name)`, `Runtime.credentials()`): the packaged base
+`nao_fair/zuruf.toml` with a `ProjectOverlay` from the applied state and the content
+captured at the last language Apply.
+
+| Applied | Zuruf |
+|---|---|
+| personality, system prompt | `[prompt] personality`, `system_prompt` |
+| selected knowledge in order, then local context | `[knowledge] documents` `knowledge-1`… and `local-context`, all `always = true` |
+| `{robot_name}` in that text | `{assistant_name}`, filled by Zuruf from `[assistant] name` |
+| robot name (NAO without a robot) | `[assistant] name`; aliases `NAO`, `Nau`, `Now` match the name in voice commands, never rewrite a transcript |
+| enabled STT vocabulary | `[services.stt] vocabulary` (Zuruf adds the name) |
+| `llm_model`, `temperature`, `max_tokens` | `[services.llm]` OpenAI Responses; `llm_enabled = false` is provider `none` |
+| timing and Gladia fields | as in the table above |
+
+The base fixes manual activation, Smart Turn, follow-up, `barge_in = false`, no
+wakeword, the stop command with `stop_clears_history`, Zuruf's default spoken
+feedback and one clock provider (`[providers.clock]`, Europe/Berlin). HTML comments
+are stripped; empty texts are left out. Both devices get identical content and
+differ only in the assistant's name. Volume, speech speed, TTS language, posture,
+microphone and the pronunciation rules (`compose.pronunciation`) stay with Fair and
+the robot's own speech. Operator secrets win over environment values and reach the
+session only as `Credentials`, never in the overlay.
 
 Old preset/setup tables and `active_setup_id` remain for compatibility. Existing
 setups are migrated to scenarios by `store.py`/`scenarios.py`; current CRUD is

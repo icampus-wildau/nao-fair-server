@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+from zuruf import Credentials
 
 from nao_fair.app import create_app
 from nao_fair.models import LlmDraft
@@ -35,6 +36,13 @@ def test_first_start_uses_generic_defaults_and_empty_optional_content(tmp_path, 
         assert "Milo" in sections[0]
         assert "{robot_name}" not in "\n".join(sections)
         assert all(runtime.applied_content.values())
+        project = runtime.project("Milo")
+        keys = Credentials({"OPENAI_API_KEY": "test-openai", "GLADIA_API_KEY": "test-gladia"})
+        report = project.check(keys)
+        assert report.ok, [finding.message for finding in report.findings]
+        assert project.knowledge.documents == []
+        assert project.prompt.personality is not None and project.prompt.system_prompt is not None
+        assert project.language == applied.language == "de"
     finally:
         runtime.store.close()
 

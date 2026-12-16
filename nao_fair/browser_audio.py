@@ -103,14 +103,14 @@ class BrowserTest:
         applied = self.applied
         config = AppConfig(
             llm_model=applied.llm_model,
-            listening_timeout_secs=applied.listening_timeout_secs,
-            context_reset_timeout_secs=applied.context_reset_timeout_secs,
-            thinking_timeout_secs=applied.thinking_timeout_secs,
-            unmute_delay_secs=applied.unmute_delay_secs,
-            gladia_region=applied.gladia_region, gladia_language=applied.gladia_language,
-            gladia_endpointing=applied.gladia_endpointing,
-            gladia_max_utterance_secs=applied.gladia_max_utterance_secs,
-            gladia_audio_enhancer=applied.gladia_audio_enhancer,
+            listening_timeout_secs=applied.listen_seconds,
+            context_reset_timeout_secs=applied.history_reset_seconds,
+            thinking_timeout_secs=applied.response_timeout_seconds,
+            unmute_delay_secs=applied.follow_up_delay_seconds,
+            gladia_region=applied.region, gladia_language=applied.language,
+            gladia_endpointing=applied.endpointing_seconds,
+            gladia_max_utterance_secs=applied.max_utterance_seconds,
+            gladia_audio_enhancer=applied.audio_enhancer,
         )
         sections = self.runtime.sections_for(applied, "NAO")
         set_tts_word_replacements(self.runtime.replacement_pairs(applied))

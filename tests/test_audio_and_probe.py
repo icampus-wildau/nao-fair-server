@@ -20,7 +20,7 @@ def test_direct_audio_preserves_conversation_and_other_settings(tmp_path):
         after = response.json()['applied']
         assert after['speech_speed'] == 125
         assert after['volume'] == 67
-        assert after['listening_timeout_secs'] == before['listening_timeout_secs']
+        assert after['listen_seconds'] == before['listen_seconds']
         with client.websocket_connect('/api/events') as ws:
             picture = ws.receive_json()
         assert picture['conversation_state'] == 'speaking'

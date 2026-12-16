@@ -24,7 +24,7 @@ def test_invalid_scenario_rejected_before_saving(tmp_path):
     app = create_app(db_path=tmp_path / "db", secrets_path=tmp_path / "secrets")
     with TestClient(app) as client:
         applied = client.get("/api/config/applied").json()["applied"]
-        body = {key: applied[key] for key in ("llm_model", "temperature", "max_tokens", "gladia_region", "gladia_endpointing", "gladia_max_utterance_secs", "gladia_audio_enhancer", "gladia_language", "system_prompt_id", "knowledge_ids", "local_context_id", "personality_id", "tts_replacements", "stt_vocabulary", "triggers")}
+        body = {key: applied[key] for key in ("llm_model", "temperature", "max_tokens", "region", "endpointing_seconds", "max_utterance_seconds", "audio_enhancer", "language", "system_prompt_id", "knowledge_ids", "local_context_id", "personality_id", "tts_replacements", "stt_vocabulary", "triggers")}
         body.update({"name": "Fehler", "description": "", "personality_id": "missing"})
         rejected = client.post("/api/scenarios", json=body)
         assert rejected.status_code == 422
