@@ -197,7 +197,7 @@ def test_format_status_and_audio_are_read_per_the_bridge_contract(caplog):
         ([{**FORMAT, "encoding": "pcm_f32le"}, BLOCK], "encoding"),
         ([{key: value for key, value in FORMAT.items() if key != "type"}, BLOCK], "unusable format"),
         (["kein json", BLOCK], "not a JSON object"),
-        ([FORMAT, BLOCK, b"\1\0\1"], "odd byte count"),
+        ([FORMAT, BLOCK, b"\1\0\1"], "not whole"),
         ([FORMAT, BLOCK, {**FORMAT, "sample_rate": 8000}, BLOCK], "changed its format"),
         ([FORMAT, BLOCK, status(0, subscribed=False), BLOCK], "released the robot's microphone"),
     ],
@@ -232,7 +232,7 @@ def test_a_new_connection_starts_clean_after_a_partial_block():
         async with FakeBridge([FORMAT, BLOCK, b"\1"], [BLOCK], [FORMAT, BLOCK]) as bridge:
             microphone = bridge.microphone()
             first, lost = await read_all(microphone.stream())
-            assert first == [BLOCK] and "odd byte count" in lost.detail
+            assert first == [BLOCK] and "not whole" in lost.detail
             second, lost = await read_all(microphone.stream())
             assert second == [] and "audio before its format" in lost.detail
             third, lost = await read_all(microphone.stream())
@@ -268,7 +268,7 @@ def test_disabled_capture_holds_no_socket_and_reports_no_loss():
             await asyncio.sleep(0.2)
             assert not reading.done()  # no loss: the stream waits without a socket
             assert microphone.state == "disabled" and bridge.open == 0
-            microphone.close()
+            await microphone.close()
             await asyncio.wait_for(reading, 1)  # ends without AudioSourceLost
         assert states == ["connecting", "ready", "disabled", "closed"]
 
@@ -288,7 +288,7 @@ def test_close_shuts_the_laptop_socket_at_once_and_never_dials_again():
             reading = asyncio.create_task(read())
             await until(lambda: len(blocks) >= 3)
             closed_at = time.monotonic()
-            microphone.close()
+            await microphone.close()
             await asyncio.wait_for(bridge.laptop_closed.wait(), 1)
             assert time.monotonic() - closed_at < 0.5
             await asyncio.wait_for(reading, 1)
@@ -305,7 +305,7 @@ def test_a_dial_that_succeeds_after_close_is_dropped_unread():
             microphone = bridge.microphone()
             reading = asyncio.create_task(read_all(microphone.stream()))
             await asyncio.sleep(0.1)  # the handshake is still pending
-            microphone.close()
+            await microphone.close()
             assert await asyncio.wait_for(reading, 1) == ([], None)
             await asyncio.sleep(0.6)
             assert bridge.open == 0
@@ -535,7 +535,7 @@ async def _first_blocks(microphone: NaoBridgeMicrophone, count: int):
         yield block
         count -= 1
         if count == 0:
-            microphone.close()
+            await microphone.close()
 
 
 def test_switching_capture_off_is_not_a_bridge_loss(tmp_path):
