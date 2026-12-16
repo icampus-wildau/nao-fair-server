@@ -10,7 +10,7 @@ no second runtime.
 Run it:
 
 ```bash
-uv sync --locked --extra dev --extra robot --extra browser
+uv sync --locked --extra dev --extra robot
 uv run pytest tests/test_migration_baseline.py   # server, 22 tests
 pnpm test                                         # frontend, src/model/migration-baseline.test.ts, 14 tests
 ```
@@ -116,4 +116,4 @@ Existing tests that already cover retained workflows and are not duplicated:
 
 - No physical NAO run and no live cloud run. Those belong to #503 and #499.
 - `e2e/offline.spec.ts` "all six screens" writes screenshots to `../.taste-skill/after/screens`, outside the frontend checkout. Running it creates that directory next to the checkout.
-- `uv run pytest` needs the `robot` and `browser` extras; with `--extra dev` alone `tests/test_robot_sit_action.py` fails at collection.
+- `uv run pytest` needs the `robot` extra; with `--extra dev` alone `tests/test_robot_sit_action.py` fails at collection.
