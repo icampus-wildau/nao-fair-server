@@ -283,6 +283,54 @@ def test_the_audio_slider_retunes_hardware_and_persists_without_a_reset(tmp_path
     run(scenario)
 
 
+def test_library_edits_and_scenarios_leave_the_running_conversation_alone(tmp_path, monkeypatch):
+    """D3 (vschroeter/Zuruf#495, decision #477): saving content or a scenario changes the library,
+    not the running conversation, the applied snapshot or the project the session runs."""
+
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot:
+            await robot.connect()
+            await converse(robot)
+            runtime = robot.runtime
+            session = runtime._conversation.session
+            before = (runtime.applied, dict(runtime.applied_content), runtime.prompt_snapshot, session.revision, lines(robot))
+            robot.drain()
+            prompt = runtime.store.get_content(runtime.applied.system_prompt_id)
+            runtime.store.update_content(prompt["id"], prompt["name"], "# Ganz anders")
+            created = runtime.store.create_content("local_context", "Neu", "Text")
+            runtime.store.delete_content(created["id"])
+            assert runtime.store.get_content(prompt["id"])["markdown"] == "# Ganz anders"
+            after = (runtime.applied, dict(runtime.applied_content), runtime.prompt_snapshot, session.revision, lines(robot))
+            assert after == before
+            assert runtime._conversation.session is session
+            assert robot.drain() == []
+
+    run(scenario)
+
+
+def test_an_invalid_apply_with_a_running_conversation_changes_nothing(tmp_path, monkeypatch):
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot:
+            await robot.connect()
+            await converse(robot)
+            runtime = robot.runtime
+            session = runtime._conversation.session
+            before = (runtime.applied, session.revision, lines(robot), runtime.store.load_runtime()[0])
+            robot.drain()
+            for screen, draft in (
+                ("robot", robot_draft(runtime, listen_seconds=0)),
+                ("llm", llm_draft(runtime, region="eu")),
+                ("llm", llm_draft(runtime, max_utterance_seconds=12.5)),
+            ):
+                with pytest.raises(ApiError) as invalid:
+                    await runtime.apply(screen, draft, runtime.applied.revision)
+                assert invalid.value.status == 422
+            assert (runtime.applied, session.revision, lines(robot), runtime.store.load_runtime()[0]) == before
+            assert robot.drain() == []
+
+    run(scenario)
+
+
 # --- Stop and the follow-up window -------------------------------------------
 
 
