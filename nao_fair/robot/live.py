@@ -405,8 +405,9 @@ class LiveLink:
 
         The C2 seam (vschroeter/Zuruf#489): call it from the device's ``start()``. The
         booth pipeline stops first, so only the session's reader holds the bridge.
-        Zuruf then redials a lost bridge and makes the device unavailable meanwhile;
-        speech, gestures, Armed and the lease stay with this link. ``close()`` sets the
+        Zuruf then redials a lost bridge; meanwhile only the device's input is lost
+        (activation is refused with ``input_lost``) and the robot keeps speaking.
+        Gestures, Armed and the lease stay with this link. ``close()`` sets the
         device unavailable, which ends a listening turn and the reading.
         """
         if self._closing:
@@ -472,7 +473,7 @@ class LiveLink:
                 logger.exception("Could not mark the robot device unavailable")
         microphone = self.microphone
         if microphone is not None:
-            microphone.close()
+            await microphone.close()
 
     async def _watch_bridge(self) -> None:
         try:

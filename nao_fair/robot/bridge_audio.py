@@ -6,8 +6,9 @@ Each ``stream()`` dials the bridge once and checks the bridge contract
 any audio and must be the front microphone's 16 kHz mono PCM16; every audio block
 holds whole samples. A refused, failed, silent or closed connection, a broken
 contract and a bridge that released its microphone raise ``AudioSourceLost``. The
-Zuruf session that reads the source then reports it unavailable, ends a listening
-turn and dials again with its own backoff; this module has no redial loop.
+Zuruf session that reads the source then reports the device's input lost (the device
+keeps speaking), ends a listening turn and dials again with its own backoff; this
+module has no redial loop.
 
 Capture that the operator switched off is not a loss: the stream holds no socket
 and waits, without reports. ``close()`` (robot disconnect) shuts the laptop's socket
