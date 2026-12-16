@@ -145,6 +145,8 @@ class Runtime:
         self._dialog_position: dict | None = None
         self._dialog_line_speaking = False
         self._dialog_epoch = 0
+        self._listen_after_reset = False
+        """A reset ended a reply: the newest reset still current listens again at its end."""
         self._pending_line_ids: list[str] | None = None
         if driver is not None:
             driver.attach(self)
@@ -451,7 +453,12 @@ class Runtime:
             self._append_transcript_locked("nao", text)
 
     def note_state(self, state: str) -> None:
-        """The robot speaks a fixed phrase while the conversation is idle (C5 #492 owns this)."""
+        """The robot speaks a scripted line while no session is open (no session events).
+
+        With a session open the link wraps the line in ``session.external_speech``
+        instead, so the session's own display state says ``speaking`` and no session
+        event can overwrite a state set here (vschroeter/Zuruf#492).
+        """
         with self.lock:
             if self.connection.state != "connected" or self.conversation_state == state:
                 return
@@ -1118,11 +1125,17 @@ class Runtime:
                 return
             self._dialog_epoch += 1
             epoch = self._dialog_epoch
+            self._listen_after_reset = False  # a line replaced the reset's announcement
+            conversation = self._conversation
         text = str(line.get("text") or "")
         delivery = str(line.get("delivery") or "plain")
         motion = line.get("motion")
         link = self._link_or_none()
         spoke = False
+
+        def current() -> bool:
+            with self.lock:
+                return epoch == self._dialog_epoch
 
         async def started() -> None:
             nonlocal spoke
@@ -1137,9 +1150,13 @@ class Runtime:
             if link is None:
                 await started()
             else:
-                await link.speak_dialog_line(text, delivery, motion, started)
+                if conversation is not None:
+                    # One speaker (#492): the session ends its reply first (an interrupt,
+                    # not a device_error), so the line never sounds over an answer.
+                    await conversation.end_answer()
+                await link.speak_dialog_line(text, delivery, motion, started, current=current)
         except Exception as exc:
-            if not spoke:
+            if not spoke and current():
                 with self.lock:
                     self.hub.emit("action.failed", action=action, error=str(exc))
                 return
@@ -1162,13 +1179,14 @@ class Runtime:
             if dialog is None:
                 return
             self._dialog_epoch += 1
+            epoch = self._dialog_epoch
             self._dialog_line_speaking = False
-        with self.lock:
             conversation = self._conversation
-            answering = self.conversation_state in ("thinking", "speaking")
-        if conversation is not None and answering:
-            # A reply stops and the robot listens again, as before the reset.
-            await conversation.interrupt_reply()
+        if conversation is not None and await conversation.end_answer():
+            # A reply (also one not spoken yet) stops; the robot listens again once the
+            # announcement ended, never while its own words sound (#492).
+            with self.lock:
+                self._listen_after_reset = True
         link = self._link_or_none()
         if link is not None and hasattr(link, "hush_for_reset"):
             await link.hush_for_reset()
@@ -1178,6 +1196,16 @@ class Runtime:
             if link is not None and hasattr(link, "speak_announcement"):
                 await link.speak_announcement(text)
             self.note_nao_line(text)
+        with self.lock:
+            listen = self._listen_after_reset and epoch == self._dialog_epoch
+            if listen:
+                self._listen_after_reset = False
+            current = conversation is not None and conversation is self._conversation
+        if listen and current:
+            try:
+                await conversation.activate()
+            except Exception:
+                logger.exception("Could not listen again after the dialog reset")
         with self.lock:
             self.hub.emit("action.completed", action="dialog_reset")
 

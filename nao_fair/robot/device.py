@@ -79,9 +79,12 @@ class Nao(Gestures, ZurufDevice):
         the robot's own applied settings (``LiveLink._prepare_audio``). A cancellation
         stops the native playback in ``say_answer``; a failure raises, so the session
         ends the turn with ``device_error``.
+
+        While it runs, the link's fixed phrases wait (one speaker, vschroeter/Zuruf#492).
         """
-        async for sentence in answer.sentences():
-            await self.link.say_answer(sentence.text)
+        with self.link.answer_delivery():
+            async for sentence in answer.sentences():
+                await self.link.say_answer(sentence.text)
 
     # -- eyes
 

@@ -11,9 +11,11 @@ gives its microphone to one laptop socket only, so only that session reads it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
+from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any
 
 from nao_fair.catalog import BINDING_MOTIONS
@@ -107,7 +109,16 @@ class LiveLink:
         self._speech_current: str | None = None
         self._speech_epoch = 0
         self._speech_worker: asyncio.Task | None = None
-        self._speech_held_idle = False
+        self._speech_cancel = asyncio.Event()
+        """Set when queued speech is discarded: wakes a phrase that waits for an answer."""
+        self._answer_deliveries = 0
+        self._answer_quiet = asyncio.Event()
+        """Set while no answer delivery (``Nao.speak``) runs; fixed phrases wait for it."""
+        self._answer_quiet.set()
+        self._scripted_owner: object | None = None
+        self._scripted_quiet = asyncio.Event()
+        """Set while no scripted line sounds; an answer sentence waits for it."""
+        self._scripted_quiet.set()
         self._accompanying = False
         self._accompanying_token: object | None = None
         self.speech_text = NaoSpeechText()
@@ -176,6 +187,9 @@ class LiveLink:
         self._unbind_buttons()
         async with self._speech_lock:
             self._discard_queued_locked()
+        # Nothing waits for the speaker any more: a waiting sentence finds the link closing.
+        self._answer_quiet.set()
+        self._scripted_quiet.set()
         health = self._health
         self._health = None
         if health is not None:
@@ -473,8 +487,11 @@ class LiveLink:
         ``say`` future to finish, not only for the post. ``text`` is the sentence as
         generated; the robot's pronunciation is applied here, once, to a copy.
 
-        While its sentence plays, the answer owns the speaker; any other post (a fixed
-        phrase, a dialog line) takes it over. A cancellation (interrupt, delivery
+        One speaker (vschroeter/Zuruf#492): a sentence waits until a scripted line that
+        already sounds (fixed phrase, dialog line, announcement) has ended, and while it
+        plays the answer owns the speaker. A dialog line or reset ends the answer through
+        the session before it speaks (``Runtime``); fixed phrases wait for the whole
+        answer (``answer_delivery``). A cancellation (interrupt, delivery
         timeout, session close) first waits, bounded, for a post still on its way, so no
         sentence starts after the stop, then stops the native playback if the answer
         still owns it, releases it and re-raises. The cut sentence's late completion is
@@ -525,12 +542,17 @@ class LiveLink:
         return say_timeout_secs(normalized) * max(1.0, 100 / max(self._speech_speed, 1))
 
     async def _post_answer(self, normalized: str, sentence: _AnswerSentence):
-        async with self._speech_lock:
-            if self._closing or sentence.cut:
-                return None
-            future = await self._post_say_locked(normalized, "plain")
-            if future is not None:
-                self._answer_owner = sentence
+        while True:
+            await self._scripted_quiet.wait()  # a scripted line that sounds goes first
+            async with self._speech_lock:
+                if self._closing or sentence.cut:
+                    return None
+                if not self._scripted_quiet.is_set():
+                    continue
+                future = await self._post_say_locked(normalized, "plain")
+                if future is not None:
+                    self._answer_owner = sentence
+                break
         if sentence.cut and self._answer_owner is sentence:
             # Cut while the post was on the qi worker: stop it now that it started.
             self._answer_owner = None
@@ -601,30 +623,52 @@ class LiveLink:
 
         await self.nao.call_qi(write)
 
-    async def speak_dialog_line(self, text: str, delivery: str, motion: str | None, on_started) -> None:
+    async def speak_dialog_line(
+        self, text: str, delivery: str, motion: str | None, on_started, current=None
+    ) -> bool:
+        """Cut queued and sounding phrases, then speak one dialog line; ``False`` if not.
+
+        ``Runtime`` has already ended a running answer through the session. ``current()``
+        is asked under the speech lock right before the post: a line that a newer press or
+        a reset replaced meanwhile says nothing and calls no ``on_started``, so it can
+        never move the dialog position. Returns once the words ended (an accompanying
+        motion may go on), which is where next-line yield ends.
+        """
         from naoqi_control import say_timeout_secs
         from naoqi_control.qi import QiCall
 
         normalized = await self._normalized(text)
-        token = self._begin_accompanying(delivery, motion)
-        if delivery == "motion" and motion:
-            await self.stop_motion()
-            self._start_line_motion(motion)
-        async with self._speech_lock:
-            self._discard_queued_locked()
-            await self._stop_tts()
-            future = await self._post_say_locked(normalized, delivery)
-        if future is None:
-            self._end_accompanying(token)
-            raise RuntimeError("could not start the line")
-        await on_started()
-        timeout = say_timeout_secs(normalized)
-        try:
-            await asyncio.wait_for(QiCall.wait(future, self.nao.call_qi, lambda: self._closing), timeout)
-        except TimeoutError:
-            await self.stop_speech()
-        finally:
-            self._end_accompanying(token)
+        if self._closing or (current is not None and not current()):
+            return False
+        async with self._scripted_line("dialog"):
+            token = self._begin_accompanying(delivery, motion)
+            if delivery == "motion" and motion:
+                await self.stop_motion()
+                self._start_line_motion(motion)
+            async with self._speech_lock:
+                if self._closing or (current is not None and not current()):
+                    self._end_accompanying(token)
+                    return False
+                self._discard_queued_locked()
+                await self._stop_tts()
+                claim = self._claim_speaker_locked()
+                future = await self._post_say_locked(normalized, delivery)
+            if future is None:
+                self._release_speaker(claim)
+                self._end_accompanying(token)
+                raise RuntimeError("could not start the line")
+            try:
+                await on_started()
+                await asyncio.wait_for(
+                    QiCall.wait(future, self.nao.call_qi, lambda: self._closing),
+                    say_timeout_secs(normalized),
+                )
+            except TimeoutError:
+                await self.stop_speech()
+            finally:
+                self._release_speaker(claim)
+                self._end_accompanying(token)
+        return True
 
     async def hush_for_reset(self) -> None:
         """Stop a dialog line and a fixed phrase; ``Runtime`` interrupts a conversation reply.
@@ -645,12 +689,103 @@ class LiveLink:
         async with self._speech_lock:
             if self._closing:
                 return
-            item = _QueuedSpeech(key, text, "plain", None)
+            item = _QueuedSpeech(key, text, "plain", None, source="announcement")
             self._speech_items.append(item)
             self._ensure_speech_worker_locked()
         await item.done.wait()
         if item.error is not None:
             raise item.error
+
+    # -- one speaker: answers, scripted lines and the session (vschroeter/Zuruf#492)
+
+    @contextlib.contextmanager
+    def answer_delivery(self) -> Iterator[None]:
+        """``Nao.speak`` runs: fixed phrases and announcements wait until it returns."""
+        self._answer_deliveries += 1
+        self._answer_quiet.clear()
+        try:
+            yield
+        finally:
+            self._answer_deliveries -= 1
+            if not self._answer_deliveries:
+                self._answer_quiet.set()
+
+    def _claim_speaker_locked(self) -> object:
+        """A scripted line posts now: answer sentences wait until it is released."""
+        claim = object()
+        self._scripted_owner = claim
+        self._scripted_quiet.clear()
+        return claim
+
+    def _release_speaker(self, claim: object) -> None:
+        """The line's words ended; a line that cut it holds the speaker on."""
+        if self._scripted_owner is claim:
+            self._scripted_owner = None
+            self._scripted_quiet.set()
+
+    @contextlib.asynccontextmanager
+    async def _scripted_line(self, source: str) -> AsyncIterator[None]:
+        """Tell the session the robot speaks a line of its own, outside its history.
+
+        With a session open, ``session.external_speech`` blocks audio turns (activation,
+        follow-up) while the line sounds and makes the display state ``speaking``; the
+        line stays out of Zuruf's history (``text=None``, decision B2). Without one the
+        runtime's state shows ``speaking`` itself while it was idle.
+        """
+        line = await self._enter_external_speech(source)
+        held = False
+        if line is None:
+            held = self._hold_speaking_state()
+        try:
+            yield
+        finally:
+            if line is not None:
+                await line.__aexit__(None, None, None)
+            elif held:
+                self._release_speaking_state()
+
+    async def _enter_external_speech(self, source: str) -> Any:
+        device = self._device
+        if device is None or self._closing:
+            return None
+        try:
+            line = device.session.external_speech(source=source, text=None)
+            await line.__aenter__()
+        except RuntimeError:  # not open in a session, or the session closes
+            return None
+        return line
+
+    def _hold_speaking_state(self) -> bool:
+        runtime = self.runtime
+        if runtime is None or not hasattr(runtime, "note_state"):
+            return False
+        with runtime.lock:
+            idle = runtime.conversation_state == "idle"
+        if idle:
+            runtime.note_state("speaking")
+        return idle
+
+    def _release_speaking_state(self) -> None:
+        with self.runtime.lock:
+            speaking = self.runtime.conversation_state == "speaking"
+        if speaking:
+            self.runtime.note_state("idle")
+
+    async def _wait_for_answer(self, epoch: int) -> bool:
+        """Wait until no answer is delivered; ``False`` once the phrase was discarded."""
+        while not self._answer_quiet.is_set():
+            if epoch != self._speech_epoch or self._closing:
+                return False
+            waiters = [
+                asyncio.ensure_future(self._answer_quiet.wait()),
+                asyncio.ensure_future(self._speech_cancel.wait()),
+            ]
+            try:
+                await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for waiter in waiters:
+                    waiter.cancel()
+        return epoch == self._speech_epoch and not self._closing
 
     def _begin_accompanying(self, delivery: str, motion: str | None) -> object | None:
         if delivery != "motion" or not motion:
@@ -733,7 +868,7 @@ class LiveLink:
                 self._speech_current = item.key
                 epoch = self._speech_epoch
             try:
-                await self._speak_queued(item.text, epoch, item.delivery, item.motion)
+                await self._speak_queued(item.text, epoch, item.delivery, item.motion, source=item.source)
             except Exception as exc:
                 item.error = exc
             finally:
@@ -748,7 +883,15 @@ class LiveLink:
         epoch: int,
         delivery: str = "plain",
         motion: str | None = None,
+        *,
+        source: str = "phrase",
     ) -> None:
+        """Speak one queued phrase or announcement once no answer is delivered.
+
+        It waits for the session's answer (``answer_delivery``) without holding the
+        queue's lock, so a stop or a dialog line still discards it; then it speaks inside
+        ``_scripted_line``. An answer that starts meanwhile waits for its words.
+        """
         from naoqi_control import say_timeout_secs
         from naoqi_control.qi import QiCall
 
@@ -756,23 +899,22 @@ class LiveLink:
         async with self._speech_lock:
             if epoch != self._speech_epoch or self._closing:
                 return
-        token = self._begin_accompanying(delivery, motion)
-        if delivery == "motion" and motion:
-            self._start_line_motion(motion)
-        async with self._speech_lock:
-            if epoch != self._speech_epoch or self._closing:
+        if not await self._wait_for_answer(epoch):
+            return
+        async with self._scripted_line(source):
+            token = self._begin_accompanying(delivery, motion)
+            if delivery == "motion" and motion:
+                self._start_line_motion(motion)
+            async with self._speech_lock:
+                if epoch != self._speech_epoch or self._closing:
+                    self._end_accompanying(token)
+                    return
+                claim = self._claim_speaker_locked()
+                future = await self._post_say_locked(normalized, delivery)
+            if future is None:
+                self._release_speaker(claim)
                 self._end_accompanying(token)
                 return
-            future = await self._post_say_locked(normalized, delivery)
-        if future is None:
-            self._end_accompanying(token)
-            return
-        with self.runtime.lock:
-            if self.runtime.conversation_state == "idle":
-                self._speech_held_idle = True
-        if self._speech_held_idle:
-            self.runtime.note_state("speaking")
-        try:
             try:
                 await asyncio.wait_for(
                     QiCall.wait(future, self.nao.call_qi, lambda: self._closing),
@@ -780,17 +922,15 @@ class LiveLink:
                 )
             except TimeoutError:
                 await self.stop_speech()
-        finally:
-            self._end_accompanying(token)
-            self.runtime.note_nao_line(text)
-            async with self._speech_lock:
-                more = bool(self._speech_items) and epoch == self._speech_epoch
-            if self._speech_held_idle and not more:
-                self._speech_held_idle = False
-                self.runtime.note_state("idle")
+            finally:
+                self._release_speaker(claim)
+                self._end_accompanying(token)
+        self.runtime.note_nao_line(text)
 
     def _discard_queued_locked(self) -> None:
         self._speech_epoch += 1
+        cancel, self._speech_cancel = self._speech_cancel, asyncio.Event()
+        cancel.set()
         pending = self._speech_items
         self._speech_items = []
         self._speech_current = None
@@ -978,11 +1118,21 @@ class _AnswerSentence:
 
 
 class _QueuedSpeech:
-    def __init__(self, key: str, text: str, delivery: str = "plain", motion: str | None = None) -> None:
+    def __init__(
+        self,
+        key: str,
+        text: str,
+        delivery: str = "plain",
+        motion: str | None = None,
+        *,
+        source: str = "phrase",
+    ) -> None:
         self.key = key
         self.text = text
         self.delivery = delivery
         self.motion = motion
+        self.source = source
+        """``phrase`` (a fixed phrase or test speech) or ``announcement`` (a dialog reset)."""
         self.done = asyncio.Event()
         self.error: BaseException | None = None
 

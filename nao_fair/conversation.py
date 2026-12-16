@@ -17,6 +17,7 @@ from typing import Any
 from zuruf import (
     ConfigurationChanges,
     Credentials,
+    DisplayState,
     SessionEvent,
     State,
     ZurufDevice,
@@ -63,6 +64,7 @@ EVENT_KINDS = (
     "audio_source",
     "follow_up_opened",
     "follow_up_closed",
+    "external_speech_started",
     "external_speech_ended",
     "command",
     "configuration_applied",
@@ -200,12 +202,21 @@ class Conversation:
         await self.session.interrupt(reason="manual")
         return True
 
-    async def interrupt_reply(self) -> None:
-        """Stop the answer and listen again (a dialog reset during a reply)."""
+    async def end_answer(self) -> bool:
+        """End a reply in thinking or speaking before a dialog line or reset speaks (#492).
+
+        Like ``stop_answer``, also while the turn is still transcribed or a typed turn
+        starts (display ``thinking``): the pending answer is dropped and nothing of it is
+        spoken. The interrupt waits until ``speak()`` returned, so the robot's speaker is
+        free. ``False`` when no reply was running.
+        """
         if self._closed:
-            return
-        await self.session.interrupt(reason="manual")
-        await self.session.activate()
+            return False
+        session = self.session
+        if session.state != State.SPEAKING and session.display_state != DisplayState.THINKING:
+            return False
+        await session.interrupt(reason="manual")
+        return True
 
     async def submit_text(self, text: str) -> bool:
         """A typed visitor message as a turn the robot answers aloud."""

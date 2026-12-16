@@ -221,9 +221,11 @@ def test_yield_drops_the_press_and_reset_clears_the_position_then_announces(tmp_
         def __init__(self):
             self.calls = []
 
-        async def speak_dialog_line(self, text, delivery, motion, on_started):
+        async def speak_dialog_line(self, text, delivery, motion, on_started, current=None):
+            assert current is None or current()
             self.calls.append(("line", text))
             await on_started()
+            return True
 
         async def hush_for_reset(self):
             self.calls.append("hush")

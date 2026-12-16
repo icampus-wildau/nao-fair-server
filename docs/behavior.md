@@ -221,7 +221,8 @@ renders state from `conversation.state_changed` and lines from `transcript.messa
 | Stop and clear (`POST /api/conversation/stop-and-clear`, spoken stop) | any state | As stop, then history forgotten | as stop, `transcript.replaced` `[]` |
 | Stop speech (`POST /api/speech/stop`, `stop_speech` binding) | `thinking`, `speaking` | The answer is interrupted through the session (the robot stops, no next sentence, no follow-up window): `idle`; then queued phrases and any other speech stop. Lines keep the spoken part | `conversation.state_changed` |
 | same | `idle`, `listening` | The turn goes on; only phrases and dialog speech stop | none for the conversation |
-| Dialog reset | any state | A reply stops and the robot listens again; lines stay | dialog events |
+| Dialog reset | any state | A reply (thinking or speaking) is interrupted through the session, the announcement is spoken, then the robot listens again; lines stay | dialog events |
+| Dialog line (next, previous, repeat) | `thinking`, `speaking` | The reply is interrupted through the session (`interrupted`, not `device_error`), then the line speaks; lines keep the spoken part | dialog events |
 | Idle reset (`history_reset_seconds` without a turn) | `idle` | History forgotten | `transcript.replaced` `[]` |
 | A turn fails (no speech, lost STT connection, model error) | `listening`, `thinking` | `idle`; Zuruf's default failure phrase is spoken once per `cooldown_seconds` (10 s) through the robot; a lost STT connection never becomes a line or an answer | `action.failed` `conversation` |
 
@@ -327,8 +328,8 @@ ALTextToSpeech (vschroeter/Zuruf#490, decision #479).
   1 s for a post still on the qi worker, so no sentence starts after the stop, then
   calls `stopAll` (up to 1.5 s) if the answer still owns the speaker, and re-raises:
   inside Zuruf's 3 s for `speak()` to return. The answer owns the speaker from its post
-  until the sentence ends; any other post (a fixed phrase, a dialog line) takes it, and
-  a cut answer then stops nothing. The cut sentence's late completion is ignored.
+  until the sentence ends; see [One speaker](#one-speaker) for what other speech does
+  meanwhile. The cut sentence's late completion is ignored.
 - **Failure.** A sentence that cannot start (no future), ends with an error future,
   exceeds its own limit (NAOqi's length estimate, stretched by 100 / speech speed), or
   finds itself stopped by the link's `stop_speech` or a closing link raises
@@ -362,6 +363,46 @@ events over the loudspeaker (before any `answer.spoken`); qi post latency under 
 
 Sources: `robot/device.py`, `robot/live.py`, `speech_text.py`, `compose.py`,
 `runtime.py`; tests in `test_native_speech.py`.
+
+## One speaker
+
+The robot's loudspeaker plays one source at a time (vschroeter/Zuruf#492). Sources are
+the session's answer (answers, `say` lines, spoken feedback, through `Nao.speak`) and
+Fair's scripted lines: fixed phrases and test speech (`/api/speech/speak`), dialog lines,
+and reset announcements, all through the speech queue in `robot/live.py`.
+
+| Sounding now | Arrives | Result |
+|---|---|---|
+| answer (thinking or speaking) | fixed phrase, test speech | waits in the queue until `Nao.speak` returned, then speaks |
+| answer (thinking or speaking) | dialog line | the session interrupts the reply (`interrupted`; the cut sentence stays in the history), then the line speaks |
+| answer (thinking or speaking) | dialog reset | as a dialog line; after the announcement the robot listens again (`activate`) |
+| fixed phrase | answer sentence | the sentence waits until the phrase's words ended |
+| fixed phrase | same action | dropped while playing or waiting |
+| fixed phrase | other fixed phrase | queued behind it |
+| fixed phrase, announcement | dialog line | queued phrases are dropped, the sounding one is stopped, the line speaks |
+| dialog line | next line with yield | dropped while the words sound |
+| dialog line | next without yield, previous, repeat | stops it and speaks the new line |
+| announcement | reset | stops it, speaks it again |
+| anything | stop speech | the session interrupts its reply, then queued and sounding speech stops |
+
+- **Scripted lines are external speech.** With the session open, each scripted line
+  speaks inside `session.external_speech(source=..., text=None)` from just before its
+  post until its words ended (`source` is `phrase`, `dialog` or `announcement`): no
+  audio turn starts meanwhile (activation, follow-up window), the display state and the
+  eyes show `speaking`, and the line stays out of Zuruf's history; Fair's transcript
+  shows it as a NAO line. Without a session (still opening, failed) Fair shows
+  `speaking` itself while it was idle. A turn that already listens is left alone by
+  Zuruf.
+- **Position.** A dialog line asks, under the speech lock right before its post,
+  whether a newer press or a reset replaced it; a replaced line says nothing and never
+  moves the position. The position is written when the words start, so a late end of a
+  cut line changes nothing.
+- **Reset** ends a reply (also one still thinking: nothing of it is spoken), stops
+  dialog and phrase speech, clears the position, speaks the announcement and only then
+  listens again; the newest reset that is still current does that. History stays.
+
+Sources: `robot/live.py`, `robot/device.py`, `runtime.py`, `conversation.py`; tests in
+`test_one_speaker.py`, `test_speak_queue.py`, `test_dialog.py`.
 
 ## Gestures and actions
 
@@ -408,7 +449,8 @@ Sources: `touch.py`, `runtime.py`, `robot/live.py`; robot counterparts in
   Yield ends with the words, even if an accompanying motion continues. It also
   applies to gesture tests. Previous/repeat still interrupt.
 - Dialog reset clears position and interrupts dialog speech, playing/queued fixed
-  phrases, and a conversation reply, including one not yet spoken. Conversation
+  phrases, and a conversation reply, including one not yet spoken; the robot listens
+  again after the announcement ([One speaker](#one-speaker)). Conversation
   and context stay. An accompanying speech motion returns to its starting pose
   and releases stiffness; a standalone motion keeps running.
 - A reset announcement is optional plain text; whitespace means silence. Reset
