@@ -103,7 +103,7 @@ Existing tests that already cover retained workflows and are not duplicated:
 | `test_autostart.py`, `test_armed_sync.py`, `test_standby_integration.py` | C2, C5 |
 | `test_event_stream.py` | D1, D2 |
 | frontend `e2e/live.spec.ts`, `offline.spec.ts`, `operator-workspace.spec.ts` | D2, D3 |
-| frontend `e2e/browser-audio.spec.ts` | E1-E3 |
+| frontend `e2e/browser-test.spec.ts` (replaced `e2e/browser-audio.spec.ts` in E2) | E2-E3 |
 | frontend `e2e/llm-real.spec.ts` | E4 (cloud, not simulated) |
 
 ## Assertions the migration will replace

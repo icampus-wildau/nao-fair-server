@@ -174,6 +174,28 @@ def test_stop_twice_and_a_stale_close_leave_the_next_test_alone(fair):
         receive(ws, "closed")
 
 
+def test_a_start_right_after_a_stop_waits_for_the_closing_test(fair):
+    """The page's Stop then Start: the old socket's test may still be closing."""
+
+    async def event():
+        return asyncio.Event()
+
+    closing = SimpleNamespace(closing=True, ended=fair.client.portal.call(event))
+    fair.runtime.browser_test = closing
+
+    async def finish():
+        await asyncio.sleep(0.3)
+        fair.runtime.release_browser_test(closing)
+        closing.ended.set()
+
+    fair.client.portal.start_task_soon(finish)
+    with fair.client.websocket_connect(SOCKET) as ws:
+        receive(ws, "ready")
+        assert fair.runtime.browser_test is not closing
+        ws.send_json({"type": "stop"})
+        receive(ws, "closed")
+
+
 def test_calls_need_the_current_tests_unexpired_secret_from_an_allowed_page(fair, monkeypatch):
     assert call(fair.client, "ek_whatever").status_code == 409  # no test
     with fair.client.websocket_connect(SOCKET) as ws:
@@ -258,9 +280,10 @@ def test_shutdown_closes_a_running_test(tmp_path):
     assert closed(session)
 
 
-def test_the_retired_pcm_socket_says_the_test_moved(fair):
-    with fair.client.websocket_connect("ws://127.0.0.1/api/browser-audio") as ws:
-        assert "noch nicht verfügbar" in ws.receive_json()["message"]
+def test_the_retired_pcm_socket_is_gone(fair):
+    with pytest.raises(WebSocketDisconnect):
+        with fair.client.websocket_connect("ws://127.0.0.1/api/browser-audio") as ws:
+            ws.receive_json()
 
 
 def test_a_browser_only_install_needs_no_robot_packages(tmp_path):

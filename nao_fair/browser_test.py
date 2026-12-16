@@ -278,6 +278,7 @@ async def browser_test_socket(websocket: WebSocket) -> None:
     test: BrowserTest | None = None
     receiving: asyncio.Task | None = None
     try:
+        await _previous_ended(runtime)
         test = runtime.claim_browser_test(BrowserTest(runtime))
         await websocket.send_json({"type": "starting", "test_id": test.test_id})
         receiving = asyncio.create_task(websocket.receive())
@@ -334,6 +335,16 @@ async def browser_test_socket(websocket: WebSocket) -> None:
                 await websocket.close()
 
 
+async def _previous_ended(runtime: Runtime) -> None:
+    """A test that is still closing (a stop, then at once a new start) ends first; a
+    running one stays and the claim refuses."""
+    with runtime.lock:
+        previous = runtime.browser_test
+    if previous is not None and previous.closing:
+        with suppress(TimeoutError):
+            await asyncio.wait_for(previous.ended.wait(), CLOSE_TIMEOUT_SECS + 1)
+
+
 def _control(message: dict) -> str:
     text = message.get("text")
     if text is None or len(text) > MAX_MESSAGE_CHARS:
@@ -359,15 +370,3 @@ async def browser_test_call(request: Request) -> Response:
     if gateway is None:
         return PlainTextResponse("Kein Mikrofontest aktiv.", 409)
     return await gateway.webrtc_fastapi(request)
-
-
-async def retired_browser_audio(websocket: WebSocket) -> None:
-    """The old PCM socket: tells the current UI that the test moved (until E2 switches it)."""
-    await websocket.accept()
-    with suppress(WebSocketDisconnect, RuntimeError, OSError):
-        await websocket.send_json({
-            "type": "error",
-            "message": "Der Mikrofontest wird auf eine neue Audioverbindung umgestellt "
-            "und ist in dieser Version noch nicht verfügbar.",
-        })
-        await websocket.close()

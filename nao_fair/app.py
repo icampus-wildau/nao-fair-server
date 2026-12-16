@@ -128,13 +128,6 @@ async def browser_test_call(request: Request):
     return await browser_test_call(request)
 
 
-@router.websocket("/browser-audio")
-async def browser_microphone(websocket: WebSocket) -> None:
-    from nao_fair.browser_test import retired_browser_audio
-
-    await retired_browser_audio(websocket)
-
-
 def _runtime(request: Request) -> Runtime:
     return request.app.state.runtime
 
