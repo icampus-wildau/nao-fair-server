@@ -7,7 +7,7 @@ name = "nao-fair-server"
 version = "0.1.0"
 description = "Operator backend for one NAO robot at a university fair."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115",
     "httpx>=0.27",
@@ -16,19 +16,14 @@ dependencies = [
     "pytz>=2024.1",
     "uvicorn>=0.32",
     "websockets>=13",
+    "zuruf[webrtc]",
 ]
 
 [project.optional-dependencies]
-browser = [
-    "pipecat-ai[gladia]>=1.7.0,<1.8",
-    "rich>=13",
-]
 robot = [
     "naoqi-control>=0.1.0",
     "nao-websocket-bridge-client>=0.1.0",
     "nao-websocket-bridge-protocol>=1.0.0",
-    "pipecat-ai[gladia]>=1.7.0,<1.8",
-    "rich>=13",
     "websockets>=13",
 ]
 dev = ["pytest>=8"]
@@ -42,3 +37,6 @@ packages = ["nao_fair"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[tool.uv.sources]
+zuruf = { git = "https://github.com/vschroeter/Zuruf", rev = "4ce121b53ad19c98cca31bb7f03aba9acb1154c7" }
