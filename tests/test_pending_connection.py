@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 
+from zuruf import State
+
 from nao_fair.app import create_app
 from nao_fair.test_driver import TestDriver
+from session_support import FakeOpener, LiveRobot, conversation_tasks, run, until
 
 
 class DelayedDriver(TestDriver):
@@ -33,6 +36,45 @@ def test_disconnect_aborts_pending_connection(tmp_path):
         await runtime.shutdown()
 
     asyncio.run(scenario())
+
+
+def test_disconnect_while_the_session_opens_closes_the_late_session(tmp_path, monkeypatch):
+    async def scenario():
+        opener = FakeOpener()
+        opener.hold = asyncio.Event()
+        async with LiveRobot(tmp_path, monkeypatch, opener) as robot:
+            await robot.runtime.connect("127.0.0.1")
+            await asyncio.wait_for(opener.started.wait(), 2)
+            disconnecting = asyncio.create_task(robot.runtime.disconnect())
+            await asyncio.sleep(0.1)
+            assert not disconnecting.done()  # teardown waits for the half-open session
+            opener.hold.set()
+            await asyncio.wait_for(disconnecting, 10)
+            assert robot.runtime._conversation is None
+            assert [session.state for session in opener.sessions] == [State.CLOSED]
+            assert robot.links[-1]._device is None and robot.nao.closed
+            assert conversation_tasks() == []
+            failures = [item for item in robot.drain() if item["type"] == "action.failed"]
+            assert failures == []
+
+    run(scenario)
+
+
+def test_switching_robots_replaces_the_session(tmp_path, monkeypatch):
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot:
+            await robot.connect()
+            first = robot.runtime._conversation
+            await robot.runtime.send_message("Hallo")
+            await until(lambda: len(robot.runtime.transcript) == 2)
+            await robot.runtime.connect("localhost")
+            await until(lambda: robot.runtime._conversation not in (None, first))
+            assert first.closed and robot.naos[0].closed and not robot.naos[1].closed
+            assert robot.runtime.connection.address == "localhost"
+            assert robot.runtime.transcript == []
+            assert robot.runtime._conversation.history() == []
+
+    run(scenario)
 
 
 def test_event_stream_unsubscribes_when_browser_disconnects(tmp_path):

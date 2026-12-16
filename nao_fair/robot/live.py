@@ -1,11 +1,11 @@
-"""Live NAOqi session. The conversation path waits until the microphone bridge socket is up.
+"""Live NAOqi connection: health, autostart lease, speech, gestures and the microphone bridge.
 
 The link owns NAOqi health, the attempted address, connection cancellation and the
-autostart lease. The microphone bridge is ``self.microphone``, a Zuruf audio source
-(``bridge_audio.NaoBridgeMicrophone``) that a Zuruf session reads and redials once a
-device is attached with ``attach_device`` (C2, vschroeter/Zuruf#489). Until then the
-old booth pipeline reads the bridge; both never read it at once, because the bridge
-gives its microphone to one laptop socket only.
+autostart lease. It runs no conversation: ``Runtime`` opens the Zuruf session with a
+``robot.device.Nao`` bound to this link (vschroeter/Zuruf#486). The microphone bridge is
+``self.microphone``, a Zuruf audio source (``bridge_audio.NaoBridgeMicrophone``) that the
+session reads and redials once the device is attached with ``attach_device``. The bridge
+gives its microphone to one laptop socket only, so only that session reads it.
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Any
 
 from nao_fair.catalog import BINDING_MOTIONS
 from nao_fair.models import Applied
-from nao_fair.secrets import SecretStore
 
 if TYPE_CHECKING:
     from nao_fair.runtime import Runtime
@@ -72,23 +71,18 @@ async def _connect_with_retry(connect, *, timeout: float, retry_delay: float = 0
 
 
 class LiveLink:
-    """One robot connection. A bridge redial stays inside the copied pipeline."""
+    """One robot connection. It outlives the conversation session that uses it."""
 
     def __init__(self, runtime: Runtime, nao: Any, robot_name: str) -> None:
         self.runtime = runtime
         self.nao = nao
         self.robot_name = robot_name
-        self.session: Any = None
         self._closing = False
-        self._task: asyncio.Task | None = None
         self._health: asyncio.Task | None = None
-        self._bridge_watch: asyncio.Task | None = None
-        self._pipeline_lock = asyncio.Lock()
+        self._service_watch: asyncio.Task | None = None
         self._bridge_port = 0
         self._bridge_token = ""
         self._address = ""
-        self._bridge_seen = False
-        self._bridge_failed = False
         self._lease_task: asyncio.Task | None = None
         self._lease_seq = 0
         self._assignment_seq = 0
@@ -118,7 +112,6 @@ class LiveLink:
         bridge_port: int,
         bridge_token: str,
         applied: Applied,
-        secrets: SecretStore,
     ) -> LiveLink:
         try:
             from naoqi_control import QI_CONNECT_TIMEOUT_SECS, NaoController
@@ -148,8 +141,7 @@ class LiveLink:
             link._address = address
             link.open_microphone(applied)
             link._health = asyncio.create_task(link._watch_naoqi(), name="naoqi-health")
-            await link.ensure_conversation()
-            link._bridge_watch = asyncio.create_task(link._watch_bridge(), name="bridge-watch")
+            link._service_watch = asyncio.create_task(link._watch_services(), name="service-watch")
         except Exception as exc:
             await link.close()
             if isinstance(exc, ConnectionError):
@@ -168,13 +160,12 @@ class LiveLink:
         if health is not None:
             health.cancel()
             await _quiet(health)
-        watch = self._bridge_watch
-        self._bridge_watch = None
+        watch = self._service_watch
+        self._service_watch = None
         if watch is not None:
             watch.cancel()
             await _quiet(watch)
         await self._release_microphone()
-        await self._stop_pipeline()
         nao = self.nao
         if nao is None:
             return
@@ -304,9 +295,6 @@ class LiveLink:
         set_tts_word_replacements(self.runtime.replacement_pairs(applied))
         await self._prepare_audio(applied)
         self.set_capture(bool(applied.microphone_enabled))
-        async with self._pipeline_lock:
-            await self._stop_pipeline()
-            await self._ensure_conversation()
 
     async def on_audio_changed(self, applied: Applied) -> None:
         def update() -> None:
@@ -315,68 +303,28 @@ class LiveLink:
 
         await self.nao.call_qi(update)
 
-    async def discard_context(self) -> None:
-        if self.session is not None:
-            await self.session.discard_context()
-
     def bridge_socket_open(self) -> bool:
-        if self._device is not None:
-            return self.microphone is not None and self.microphone.state == "ready"
-        session = self.session
-        transport = getattr(session, "_transport", None)
-        client = getattr(transport, "_session", None)
-        return bool(getattr(client, "is_connected", False))
+        return self.microphone is not None and self.microphone.state == "ready"
 
     def bridge_readiness(self) -> bool | None:
-        """True once the socket is up. False when it is missing. None while the first dial is still open.
+        """True once the socket is up; False while the session redials a lost bridge.
 
-        With an attached device: ``None`` also while capture is switched off, which is
-        no loss; ``False`` while the session redials a lost bridge.
+        ``None`` while the first dial is still open, while capture is switched off (no
+        loss), and while no session reads the bridge.
         """
-        if self._device is not None:
-            microphone = self.microphone
-            state = None if microphone is None else microphone.state
-            if state == "ready":
-                return True
-            if state in ("disabled", "closed") or (state == "connecting" and not self._bridge_ever_ready):
-                return None
-            return False
-        if self.bridge_socket_open():
-            self._bridge_seen = True
-            self._bridge_failed = False
+        microphone = self.microphone
+        state = None if microphone is None else microphone.state
+        if state == "ready":
             return True
-        task = self._task
-        dialing = task is not None and not task.done()
-        if self._bridge_seen or self._bridge_failed or not dialing:
-            return False
-        return None
+        if self._device is None:
+            return None
+        if state in ("disabled", "closed") or (state == "connecting" and not self._bridge_ever_ready):
+            return None
+        return False
 
     def autostart_answering(self) -> bool:
         last = self.last_autostart_ack
         return last is not None and time.monotonic() - last < 6.0
-
-    async def ensure_conversation(self) -> None:
-        async with self._pipeline_lock:
-            await self._ensure_conversation()
-
-    async def _ensure_conversation(self) -> None:
-        if self._closing or self._device is not None:
-            return
-        task = self._task
-        if task is not None and not task.done():
-            return
-        from nao_fair.robot.probe import bridge_accepts
-
-        if not await bridge_accepts(self._address, self._bridge_port):
-            self._bridge_failed = True
-            return
-        self._start_pipeline(
-            self.runtime.applied,
-            self.runtime.secrets,
-            self._bridge_port,
-            self._bridge_token,
-            self._address,
-        )
 
     # -- the microphone bridge as a Zuruf audio source
 
@@ -403,27 +351,20 @@ class LiveLink:
     async def attach_device(self, device: Any) -> None:
         """Hand the bridge to a Zuruf device whose ``microphone()`` is ``self.microphone``.
 
-        The C2 seam (vschroeter/Zuruf#489): call it from the device's ``start()``. The
-        booth pipeline stops first, so only the session's reader holds the bridge.
-        Zuruf then redials a lost bridge and makes the device unavailable meanwhile;
-        speech, gestures, Armed and the lease stay with this link. ``close()`` sets the
-        device unavailable, which ends a listening turn and the reading.
+        ``robot.device.Nao.start()`` calls it. Zuruf then redials a lost bridge and makes
+        the device unavailable meanwhile; speech, gestures, Armed and the lease stay with
+        this link. ``close()`` sets the device unavailable, which ends a listening turn
+        and the reading.
         """
         if self._closing:
             raise RuntimeError("The robot link is closed.")
-        watch = self._bridge_watch
-        self._bridge_watch = None
-        if watch is not None:
-            watch.cancel()
-            await _quiet(watch)
-        async with self._pipeline_lock:
-            self._device = device
-            await self._stop_pipeline()
+        self._device = device
         self._publish_bridge()
 
     def detach_device(self, device: Any) -> None:
         if self._device is device:
             self._device = None
+            self._publish_bridge()
 
     def _bridge_changed(self, state: str, detail: str) -> None:
         if state == "ready":
@@ -474,13 +415,13 @@ class LiveLink:
         if microphone is not None:
             microphone.close()
 
-    async def _watch_bridge(self) -> None:
+    async def _watch_services(self) -> None:
+        """Publish bridge readiness and whether the autostart process answers."""
         try:
             while not self._closing:
                 await asyncio.sleep(_SERVICE_WATCH_SECS)
                 if self._closing or self.runtime is None:
                     return
-                await self.ensure_conversation()
                 self.runtime.note_services(
                     bridge_ready=self.bridge_readiness(),
                     autostart_answering=self.autostart_answering(),
@@ -490,22 +431,38 @@ class LiveLink:
         except asyncio.CancelledError:
             return
 
-    async def start_conversation(self) -> None:
-        if self.session is None or not self.bridge_socket_open():
+    async def say_answer(self, text: str) -> None:
+        """Speak one answer sentence with NAOqi and return once it ended.
+
+        The minimal answer speech of ``robot.device.Nao`` (vschroeter/Zuruf#486); C3
+        (#490) replaces it with native sentence delivery. A cancellation stops the
+        robot's speech before it propagates.
+        """
+        from naoqi_control import say_timeout_secs
+        from naoqi_control.qi import QiCall
+
+        normalized = await self._normalized(text)
+        if not normalized.strip():
             return
-        await self.session.start_conversation()
-
-    async def send_message(self, text: str) -> None:
-        await self.session.send_message(text)
-
-    async def stop_conversation(self, *, clear: bool) -> None:
-        from nao_fair.booth.nao.nao_nlp_manager import NAOState
-
-        if self.session is None:
+        async with self._speech_lock:
+            if self._closing:
+                return
+            future = await self._post_say_locked(normalized, "plain")
+        if future is None:
             return
-        await self.session._nao_nlp_manager.transition_to_state(
-            NAOState.IDLE, reset_context=clear
-        )
+        try:
+            await asyncio.wait_for(
+                QiCall.wait(future, self.nao.call_qi, lambda: self._closing),
+                say_timeout_secs(normalized),
+            )
+        except TimeoutError:
+            await self._stop_tts()
+        except asyncio.CancelledError:
+            try:
+                await asyncio.wait_for(asyncio.shield(self._stop_tts()), 2.0)
+            except Exception:
+                logger.exception("Could not stop the answer speech")
+            raise
 
     async def read_dialog_position(self) -> dict | None:
         from nao_fair.robot.autostart import POSITION
@@ -570,11 +527,10 @@ class LiveLink:
             self._end_accompanying(token)
 
     async def hush_for_reset(self) -> None:
-        """Stop a dialog line, a fixed phrase, and a conversation reply.
+        """Stop a dialog line and a fixed phrase; ``Runtime`` interrupts a conversation reply.
 
         A Bewegung gesture is left running. The conversation stays up.
         """
-        await self._hush_reply()
         if self._accompanying:
             self._accompanying = False
             self._accompanying_token = None
@@ -595,21 +551,6 @@ class LiveLink:
         await item.done.wait()
         if item.error is not None:
             raise item.error
-
-    async def _hush_reply(self) -> None:
-        session = self.session
-        if session is None:
-            return
-        manager = session._nao_nlp_manager
-        state = getattr(getattr(manager, "state", None), "value", None)
-        if state not in ("speaking", "thinking"):
-            return
-        from nao_fair.booth.nao.nao_nlp_manager import NAOState
-
-        manager._resume_listening = True
-        await manager.broadcast_interruption()
-        if getattr(getattr(manager, "state", None), "value", None) in ("speaking", "thinking"):
-            await manager.transition_to_state(NAOState.LISTENING)
 
     def _begin_accompanying(self, delivery: str, motion: str | None) -> object | None:
         if delivery != "motion" or not motion:
@@ -866,92 +807,6 @@ class LiveLink:
             self.runtime.note_sensor_up(sensor_id)
 
         return callback
-
-    def _start_pipeline(
-        self,
-        applied: Applied,
-        secrets: SecretStore,
-        bridge_port: int,
-        bridge_token: str,
-        address: str,
-    ) -> None:
-        from nao_fair.booth.config import AppConfig
-        from nao_fair.booth.pipecat_session import PipecatSession
-        from nao_fair.compose import enabled_vocabulary
-
-        sections = self.runtime.sections_for(applied, self.robot_name)
-        config = AppConfig(
-            nao_ip=address,
-            nao_ports=list(self.runtime.nao_ports),
-            audio_bridge_port=bridge_port,
-            nao_bridge_token=bridge_token,
-            output_volume=int(applied.volume),
-            tts_speed=int(applied.speech_speed),
-            posture=applied.posture,
-            llm_model=applied.llm_model,
-            listening_timeout_secs=float(applied.listen_seconds),
-            context_reset_timeout_secs=float(applied.history_reset_seconds),
-            thinking_timeout_secs=float(applied.response_timeout_seconds),
-            unmute_delay_secs=float(applied.follow_up_delay_seconds),
-            gladia_region=applied.region,
-            gladia_endpointing=float(applied.endpointing_seconds),
-            gladia_max_utterance_secs=int(applied.max_utterance_seconds),
-            gladia_audio_enhancer=bool(applied.audio_enhancer),
-            gladia_language=applied.language,
-        )
-        self.session = PipecatSession(
-            self.nao,
-            config=config,
-            gladia_api_key=secrets.value("gladia"),
-            openai_api_key=secrets.value("openai"),
-            vocabulary=enabled_vocabulary(applied),
-            sections_provider=lambda: list(sections),
-            on_visitor_line=self._visitor_line,
-            on_nao_line=self._nao_line,
-            on_state=self.runtime.note_state,
-            temperature=applied.temperature,
-            max_tokens=applied.max_tokens,
-            microphone_enabled=applied.microphone_enabled,
-            stt_enabled=applied.stt_enabled,
-            llm_enabled=applied.llm_enabled,
-            announce=False,
-            bind_buttons=False,
-            external_context_reset=True,
-        )
-        self._task = asyncio.create_task(self.session.run(), name="fair-pipeline")
-        self._task.add_done_callback(self._pipeline_done)
-
-    async def _visitor_line(self, text: str) -> None:
-        self.runtime.note_visitor_line(text)
-
-    async def _nao_line(self, text: str) -> None:
-        self.runtime.note_nao_line(text)
-
-    def _pipeline_done(self, task: asyncio.Task) -> None:
-        if self._closing or task is not self._task or task.cancelled():
-            return
-        try:
-            exc = task.exception()
-        except asyncio.CancelledError:
-            return
-        self._bridge_failed = True
-        logger.warning("Conversation path ended", exc_info=exc)
-        note = getattr(self.runtime, "note_services", None)
-        if note is not None:
-            note(bridge_ready=False, bridge=True)
-
-    async def _stop_pipeline(self) -> None:
-        session = self.session
-        task = self._task
-        self._task = None
-        if session is not None:
-            try:
-                await session.stop("disconnect")
-            except Exception:
-                logger.exception("Could not stop pipeline")
-        if task is not None and not task.done():
-            task.cancel()
-            await _quiet(task)
 
     async def _watch_naoqi(self) -> None:
         # One timed-out probe is the worker being busy (a posture move), not a

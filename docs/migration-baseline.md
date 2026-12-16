@@ -96,7 +96,8 @@ Existing tests that already cover retained workflows and are not duplicated:
 |---|---|
 | `test_prompt_snapshot.py`, `test_mvp_validation.py`, `test_operator_ux.py` | B1, A4 |
 | `test_pending_connection.py`, `test_disconnect.py`, `test_known_robots.py`, `test_naoqi_connect_retry.py` | B2, C1 |
-| `test_pipeline_lifecycle.py`, `test_browser_pipeline.py`, `test_browser_audio.py` | F1 deletes with the booth; browser path E1-E3 |
+| `test_pipeline_lifecycle.py` | B2 replaced it: the robot's Zuruf session lifecycle (fake services, fake bridge, fake NAOqi) |
+| `test_browser_pipeline.py`, `test_browser_audio.py` | F1 deletes with the booth; browser path E1-E3 |
 | `test_dialog.py`, `test_speak_queue.py`, `test_robot_sit_action.py` | C3-C5 |
 | `test_autostart.py`, `test_armed_sync.py`, `test_standby_integration.py` | C2, C5 |
 | `test_event_stream.py` | D1, D2 |
@@ -110,7 +111,7 @@ Existing tests that already cover retained workflows and are not duplicated:
 - Any use of `runtime.transcript`, `picture.transcript`, `transcript.replaced` and `transcript.message` as the source of visible lines (B2, D2).
 - `runtime.sections_for` and `prompt_snapshot` as the way to read the applied scenario (B1).
 - `TestDriver` as the robot seam: C1 and C2 bind a real `Nao` device, so the driver may become a fake device on the same event contract. Keep the scripted exchange, change the seam.
-- Pipecat-specific tests (`test_pipeline_lifecycle.py`, `test_browser_pipeline.py`) are deleted with the booth in F1; they are not part of this baseline.
+- Pipecat-specific tests (`test_browser_pipeline.py`) are deleted with the booth in F1; they are not part of this baseline. B2 rewrote `test_pipeline_lifecycle.py` for the robot's Zuruf session.
 
 ## Known gaps
 

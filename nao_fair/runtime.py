@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import ValidationError
-from zuruf import Credentials, ZurufProject
+from zuruf import ERROR_MESSAGES, Credentials, SessionEvent, ZurufProject
 
 from nao_fair.catalog import SENSOR_IDS
 from nao_fair.compose import (
@@ -20,6 +20,7 @@ from nao_fair.compose import (
     project_credentials,
     prompt_sections,
 )
+from nao_fair.conversation import Conversation, SessionOpener, open_zuruf_session
 from nao_fair.dialog import active_dialog, dialog_dict, line_ids, position_for, reconcile, step
 from nao_fair.events import EventHub
 from nao_fair.models import (
@@ -37,6 +38,12 @@ from nao_fair.test_driver import TestDriver
 from nao_fair.touch import DOUBLE_SECS, LONG_SECS, TouchClassifier
 
 logger = logging.getLogger(__name__)
+
+
+_OPEN_WAIT_SECS = 20.0
+"""How long an action waits for a session that is still opening, and teardown for its end."""
+
+_NO_CONVERSATION = "Das Gespräch ist nicht verfügbar."
 
 
 class ApiError(Exception):
@@ -68,6 +75,7 @@ class Runtime:
         bridge_port: int = 8765,
         nao_ports: list[int] | None = None,
         bridge_token: str = "",
+        open_session: SessionOpener | None = None,
     ) -> None:
         applied, active = store.load_runtime()
         if applied is None:
@@ -101,8 +109,13 @@ class Runtime:
             store.save_runtime(applied, active, self.prompt_snapshot, self.applied_content)
         self._generation = 0
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._timer: asyncio.Task | None = None
         self._link: Any = None
+        # The robot's conversation: at most one open session, or one being opened.
+        # Connection and session lifetimes are separate (vschroeter/Zuruf#486).
+        self._open_session: SessionOpener = open_session or open_zuruf_session
+        self._conversation: Conversation | None = None
+        self._conversation_task: asyncio.Task | None = None
+        self._mirrored: list[tuple[str, str]] = []
         self.browser_test: Any = None
         self._operator_disconnect = False
         self._autostart_synced: bool | None = None
@@ -129,7 +142,7 @@ class Runtime:
             self._generation += 1
             link = self._link
             self._link = None
-            self._cancel_timer_locked()
+        await self._end_conversation()
         if link is not None:
             await link.close()
         self.store.close()
@@ -210,7 +223,6 @@ class Runtime:
                 )
                 self.conversation_state = "idle"
                 self._clear_transcript_locked()
-                self._cancel_timer_locked()
                 self.hub.emit(
                     "connection.changed",
                     connection=self.connection.model_dump(mode="json"),
@@ -246,6 +258,9 @@ class Runtime:
                 self.hub.emit("autostart.answering", answering=self._autostart_answering)
                 result = self.connection.model_dump(mode="json")
                 result["known_robots"] = [dict(item) for item in self.known_robots]
+                if link is not None:
+                    # The session opens beside the connection; connect does not wait for it.
+                    self._begin_conversation_locked(link)
         if late:
             if link is not None:
                 await link.close()
@@ -293,7 +308,6 @@ class Runtime:
             bridge_port=self.bridge_port,
             bridge_token=self.bridge_token,
             applied=self.applied,
-            secrets=self.secrets,
         )
         if not self._current(generation):
             await link.close()
@@ -323,7 +337,6 @@ class Runtime:
             )
             self.conversation_state = "idle"
             self._clear_transcript_locked()
-            self._cancel_timer_locked()
             if previous != "idle":
                 self.hub.emit("conversation.state_changed", state="idle")
             self._autostart_synced = None
@@ -337,10 +350,14 @@ class Runtime:
             self.hub.emit("bridge.changed", ready=None)
             self.hub.emit("autostart.answering", answering=None)
             result = self.connection.model_dump(mode="json")
-        if link is not None:
-            await link.close()
-        with self.lock:
-            self._operator_disconnect = False
+        try:
+            # The session ends first: it stops the device and its bridge reader.
+            await self._end_conversation()
+            if link is not None:
+                await link.close()
+        finally:
+            with self.lock:
+                self._operator_disconnect = False
         return result
 
     def driver_end_connection(self) -> None:
@@ -364,7 +381,6 @@ class Runtime:
                 )
                 self.conversation_state = "idle"
                 self._clear_transcript_locked()
-                self._cancel_timer_locked()
                 self.hub.emit("conversation.state_changed", state="idle")
                 self._autostart_synced = None
                 self._bridge_ready = None
@@ -376,6 +392,7 @@ class Runtime:
                 self.hub.emit("autostart.changed", synced=None)
                 self.hub.emit("bridge.changed", ready=None)
                 self.hub.emit("autostart.answering", answering=None)
+            await self._end_conversation()
             if link is not None:
                 await link.close()
 
@@ -407,24 +424,17 @@ class Runtime:
                 "sensor.pressed", sensor_id=sensor_id, timestamp=_iso()
             )
 
-    def note_visitor_line(self, text: str) -> None:
-        with self.lock:
-            if self.connection.state != "connected":
-                return
-            self._append_transcript_locked("visitor", text)
-
     def note_nao_line(self, text: str) -> None:
+        """A line the robot spoke outside the conversation (phrase, dialog line)."""
         with self.lock:
             if self.connection.state != "connected":
                 return
             self._append_transcript_locked("nao", text)
 
     def note_state(self, state: str) -> None:
+        """The robot speaks a fixed phrase while the conversation is idle (C5 #492 owns this)."""
         with self.lock:
-            if self.connection.state != "connected":
-                return
-            if self.conversation_state == state:
-                self._arm_timer_locked()
+            if self.connection.state != "connected" or self.conversation_state == state:
                 return
             self._set_state_locked(state)
 
@@ -501,7 +511,6 @@ class Runtime:
 
     def _set_state_locked(self, state: str) -> None:
         self.conversation_state = state
-        self._arm_timer_locked()
         self.hub.emit("conversation.state_changed", state=state)
 
     def _append_transcript_locked(self, speaker: str, text: str) -> None:
@@ -514,54 +523,146 @@ class Runtime:
             "timestamp": _iso(),
         }
         self.transcript.append(line)
-        self._arm_timer_locked()
         self.hub.emit("transcript.message", **line)
 
     def _clear_transcript_locked(self) -> None:
+        self._mirrored = []
         if not self.transcript:
             return
         self.transcript.clear()
         self.hub.emit("transcript.replaced", lines=[])
 
-    def _arm_timer_locked(self) -> None:
+    # -- the robot's conversation session (vschroeter/Zuruf#486)
+    #
+    # One Zuruf session per robot connection, opened after the link is up and closed
+    # before the link closes. Its events are the only source of the conversation
+    # state, the visible lines, idle reset and conversation errors; Zuruf runs the
+    # follow-up window and the history reset itself (`[session] history_reset_seconds`).
+
+    def _begin_conversation_locked(self, link: Any) -> asyncio.Task | None:
+        """Start opening the session for ``link`` unless one is open or opening."""
+        task = self._conversation_task
+        if self._conversation is not None or (task is not None and not task.done()):
+            return task
         loop = self._loop
-        timeout = float(self.applied.history_reset_seconds)
-        should = self.connection.state == "connected" and self.conversation_state == "idle"
         if loop is None or not loop.is_running():
-            return
+            return None
+        task = loop.create_task(self._open_conversation(link), name="conversation-open")
+        self._conversation_task = task
+        return task
 
-        def restart() -> None:
-            if self._timer is not None and not self._timer.done():
-                self._timer.cancel()
-            self._timer = None
-            if should:
-                self._timer = loop.create_task(self._context_timeout(timeout))
+    async def _open_conversation(self, link: Any) -> Conversation | None:
+        from nao_fair.robot.device import Nao
 
-        loop.call_soon_threadsafe(restart)
-
-    def _cancel_timer_locked(self) -> None:
-        loop = self._loop
-        timer = self._timer
-        self._timer = None
-        if timer is None or loop is None or not loop.is_running():
-            return
-        loop.call_soon_threadsafe(timer.cancel)
-
-    async def _context_timeout(self, timeout: float) -> None:
+        task = asyncio.current_task()
         try:
-            await asyncio.sleep(timeout)
-        except asyncio.CancelledError:
-            return
-        link = None
+            project = self.project(getattr(link, "robot_name", None) or None)
+            conversation = await Conversation.open(
+                self._open_session, project, self.credentials(), Nao(link), self._on_session_event
+            )
+        except Exception as exc:
+            # The robot stays connected: phrases, gestures and dialogs keep working.
+            logger.warning("The conversation could not start: %s", exc)
+            with self.lock:
+                if self._conversation_task is task and self._link is link:
+                    self.hub.emit("action.failed", action="conversation",
+                                  error=f"Das Gespräch ist nicht verfügbar: {exc}")
+            return None
         with self.lock:
-            if self.connection.state != "connected" or self.conversation_state != "idle":
-                return
-            if self._timer is not asyncio.current_task():
-                return
-            self._clear_transcript_locked()
+            current = self._conversation_task is task and self._link is link and not getattr(link, "_closing", False)
+            if current:
+                self._conversation = conversation
+                self._mirrored = []
+        if not current:
+            # Teardown came while the session opened: close it, nothing saw it.
+            await conversation.close()
+            return None
+        return conversation
+
+    async def _end_conversation(self) -> None:
+        """Close the session, or the one still opening; later events are dropped."""
+        with self.lock:
+            conversation, self._conversation = self._conversation, None
+            opening, self._conversation_task = self._conversation_task, None
+            self._mirrored = []
+        if opening is not None and not opening.done() and opening is not asyncio.current_task():
+            try:
+                # A session that is half open closes itself once it sees it is stale.
+                await asyncio.wait_for(asyncio.shield(opening), _OPEN_WAIT_SECS)
+            except TimeoutError:
+                opening.cancel()
+                await asyncio.gather(opening, return_exceptions=True)
+            except Exception:
+                pass
+        if conversation is not None:
+            await conversation.close()
+
+    async def _restart_conversation(self) -> None:
+        """Close and reopen the robot's session with the applied project.
+
+        B2's Apply: the new session starts with an empty history, so the visible lines go
+        too. B3 (#487) replaces this with ``session.apply(project, when="now")`` plus
+        ``clear_history()``.
+        """
+        with self.lock:
             link = self._link
-        if link is not None:
-            await link.discard_context()
+        await self._end_conversation()
+        with self.lock:
+            self._clear_transcript_locked()
+            if link is not None and self._link is link:
+                self._begin_conversation_locked(link)
+
+    async def _current_conversation(self) -> Conversation | None:
+        """The open session; waits for one that is opening and retries a failed one."""
+        with self.lock:
+            conversation = self._conversation
+            link = self._link
+            task = None
+            if conversation is None and link is not None:
+                task = self._begin_conversation_locked(link)
+        if conversation is not None or task is None:
+            return conversation
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), _OPEN_WAIT_SECS)
+        except Exception:
+            return None
+
+    def _on_session_event(self, conversation: Conversation, event: SessionEvent) -> None:
+        with self.lock:
+            if conversation is not self._conversation or self.connection.state != "connected":
+                return  # a closed or replaced session's late event
+            kind = event.kind
+            if kind == "history_cleared":
+                # Idle reset, stop phrase, clear: Zuruf forgot, so the lines go once.
+                self._clear_transcript_locked()
+            elif kind == "transcribed" and event.text.strip():
+                self._append_transcript_locked("visitor", event.text.strip())
+            else:
+                self._mirror_history_locked(conversation)
+            if kind == "error":
+                code = event.text
+                message = ERROR_MESSAGES.get(code, code)
+                self.hub.emit("action.failed", action="conversation", error=f"Gespräch: {message}")
+            state = str(event.display_state)
+            if state != self.conversation_state:
+                self._set_state_locked(state)
+
+    def _mirror_history_locked(self, conversation: Conversation) -> None:
+        """Show the user and assistant lines that entered Zuruf's history since last time."""
+        history = [
+            (str(message["role"]), str(message.get("content") or ""))
+            for message in conversation.history()
+            if message.get("role") in ("user", "assistant")
+        ]
+        seen = self._mirrored
+        overlap = min(len(history), len(seen))
+        # Zuruf drops the oldest turns at its ceiling: match our tail to its head.
+        while overlap and history[:overlap] != seen[len(seen) - overlap:]:
+            overlap -= 1
+        self._mirrored = history
+        for role, content in history[overlap:]:
+            if content.strip():
+                self._append_transcript_locked("visitor" if role == "user" else "nao", content.strip())
 
     async def update_audio(self, patch: dict) -> dict:
         # Merge only the direct controls; keep conversation, context and other settings.
@@ -607,7 +708,6 @@ class Runtime:
                 self.prompt_snapshot = snapshot
                 self.applied_content = content
             self.store.save_runtime(candidate, self.active_setup_id, self.prompt_snapshot, self.applied_content)
-            self._arm_timer_locked()
             if screen != "interactions" and previous != "idle":
                 self.hub.emit("conversation.state_changed", state="idle")
             self.hub.emit(
@@ -625,6 +725,8 @@ class Runtime:
             await self._reconcile_applied_position(previous_applied, candidate)
         if link is not None and screen != "interactions":
             await link.on_applied(candidate, screen)
+            # The B3 seam (#487): a robot or LLM Apply reaches the session here.
+            await self._restart_conversation()
         if link is not None:
             await self._push_autostart(link, notice=True)
         if screen != "interactions":
@@ -733,8 +835,7 @@ class Runtime:
 
     async def start_conversation(self) -> dict:
         async def run() -> None:
-            if not await self._start_conversation():
-                raise ApiError(409, "Die Mikrofonbrücke ist nicht bereit.")
+            await self._start_conversation()
 
         return await self.command("start_conversation", run)
 
@@ -744,13 +845,16 @@ class Runtime:
             raise ApiError(400, "Die Nachricht ist leer.")
 
         async def run() -> None:
-            link = self._link_or_none()
-            if link is None:
+            if self._link_or_none() is None:
                 raise ApiError(409, "Die Gesprächspipeline ist nicht verfügbar.")
+            conversation = await self._current_conversation()
+            if conversation is None:
+                raise ApiError(409, _NO_CONVERSATION)
             with self.lock:
                 if self.conversation_state in ("thinking", "speaking"):
                     raise ApiError(409, "Bitte die laufende Antwort abwarten.")
-            await link.send_message(text)
+            if not await conversation.submit_text(text):
+                raise ApiError(409, "Die Nachricht wurde nicht angenommen.")
 
         return await self.command("send_message", run)
 
@@ -837,8 +941,7 @@ class Runtime:
                 )
                 return
             if action == "start_conversation":
-                if not await self._start_conversation():
-                    return
+                await self._start_conversation()
             elif action == "stop_conversation":
                 await self._stop_conversation(clear=False)
             elif action == "stop_speech":
@@ -849,8 +952,7 @@ class Runtime:
                 with self.lock:
                     idle = self.conversation_state == "idle"
                 if idle:
-                    if not await self._start_conversation():
-                        return
+                    await self._start_conversation()
                 else:
                     await self._stop_conversation(clear=False)
             elif action == "stop_and_clear":
@@ -947,6 +1049,12 @@ class Runtime:
                 return
             self._dialog_epoch += 1
             self._dialog_line_speaking = False
+        with self.lock:
+            conversation = self._conversation
+            answering = self.conversation_state in ("thinking", "speaking")
+        if conversation is not None and answering:
+            # A reply stops and the robot listens again, as before the reset.
+            await conversation.interrupt_reply()
         link = self._link_or_none()
         if link is not None and hasattr(link, "hush_for_reset"):
             await link.hush_for_reset()
@@ -1021,31 +1129,34 @@ class Runtime:
         if answering_changed:
             self.hub.emit("autostart.answering", answering=autostart_answering)
 
-    async def _start_conversation(self) -> bool:
+    async def _start_conversation(self) -> None:
+        """Open the activation gate for one turn; raises ``ApiError`` when none listens."""
         link = self._link_or_none()
-        if link is not None:
-            socket_open = getattr(link, "bridge_socket_open", None)
-            if socket_open is not None and not socket_open():
-                return False
-            await link.start_conversation()
-            return True
-        with self.lock:
-            self._set_state_locked("listening")
-        return True
+        if link is None:
+            # The test driver's robot has no session; the picture just listens.
+            with self.lock:
+                self._set_state_locked("listening")
+            return
+        conversation = await self._current_conversation()
+        if conversation is None:
+            raise ApiError(409, _NO_CONVERSATION)
+        if await conversation.activate():
+            return
+        socket_open = getattr(link, "bridge_socket_open", None)
+        if socket_open is not None and not socket_open():
+            raise ApiError(409, "Die Mikrofonbrücke ist nicht bereit.")
+        raise ApiError(409, "Das Gespräch läuft bereits.")
 
     async def _stop_conversation(self, *, clear: bool) -> None:
-        link = self._link_or_none()
-        if link is not None:
-            await link.stop_conversation(clear=clear)
+        with self.lock:
+            conversation = self._conversation
+        if conversation is not None:
+            await conversation.stop(clear=clear)
         with self.lock:
             if clear:
                 self._clear_transcript_locked()
-            if link is None and self.conversation_state != "idle":
+            if conversation is None and self.conversation_state != "idle":
                 self._set_state_locked("idle")
-            else:
-                self._arm_timer_locked()
-        if clear and link is not None:
-            await link.discard_context()
 
     def _schedule(self, coro) -> None:
         loop = self._loop

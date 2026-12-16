@@ -13,8 +13,12 @@ For domain changes, read [GLOSSARY.md](GLOSSARY.md) and the affected section of
   scenario migration; `compose.py` composes the conversation's Zuruf project from
   the packaged `zuruf.toml`, the applied snapshot and the secrets (and still builds
   the booth's prompt sections).
-- `robot/live.py` adapts real NAOqi and the microphone stream; `booth/` owns the
-  fair conversation. The standalone `nao-pipe-cat-devcontainer` is not imported.
+- `conversation.py` wraps the robot's one embedded Zuruf session; `runtime.py` opens
+  and closes it and turns its events into the conversation state and lines.
+  `robot/device.py` is the `Nao` Zuruf device; `robot/live.py` adapts real NAOqi and
+  the microphone stream. `booth/` is the old pipeline, used only by the browser
+  microphone test until E1–E3; F1 deletes it. The standalone
+  `nao-pipe-cat-devcontainer` is not imported.
 - `touch.py` and `dialog.py` have Python 2.7 counterparts in
   `nao-fair-autostart`. Assignment changes also affect `robot/autostart.py` and
   the robot's `contract.py`, `engine.py`, and `service.py`.

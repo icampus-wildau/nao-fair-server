@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 
 from nao_fair.catalog import capabilities
+from nao_fair.conversation import SessionOpener
 from nao_fair.runtime import ApiError, Runtime, _validation_message
 from nao_fair.secrets import SLOTS, SecretStore
 from nao_fair.seed import seed_if_needed
@@ -42,8 +43,9 @@ def create_app(
     bridge_port: int | None = None,
     nao_ports: list[int] | None = None,
     bridge_token: str | None = None,
+    open_session: SessionOpener | None = None,
 ) -> FastAPI:
-    """Build the fair server. Production calls this with no driver."""
+    """Build the fair server. Production calls this with no driver and no session opener."""
     settings = Settings.from_env()
     store = Store(db_path or settings.db_path)
     store.open()
@@ -55,6 +57,7 @@ def create_app(
         bridge_port=bridge_port if bridge_port is not None else settings.bridge_port,
         nao_ports=nao_ports if nao_ports is not None else list(settings.nao_ports),
         bridge_token=settings.bridge_token if bridge_token is None else bridge_token,
+        open_session=open_session,
     )
     database = db_path or settings.db_path
     from nao_fair.programs import ProgramService

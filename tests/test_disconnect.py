@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi.testclient import TestClient
 
 from nao_fair.app import create_app
 from nao_fair.test_driver import TestDriver
+from session_support import LiveRobot, conversation_tasks, run, until
 
 
 def test_clean_end_from_speaking_clears_transcript(tmp_path) -> None:
@@ -34,6 +37,32 @@ def test_clean_end_from_speaking_clears_transcript(tmp_path) -> None:
         status = client.get("/api/robot/status").json()
         assert status["conversation_state"] == "idle"
         assert status["failure"] is None
+
+
+def test_a_naoqi_drop_while_the_robot_speaks_ends_the_session_and_clears_the_picture(tmp_path, monkeypatch) -> None:
+    async def scenario():
+        async with LiveRobot(tmp_path, monkeypatch) as robot:
+            await robot.connect()
+            conversation = robot.runtime._conversation
+            speaking = asyncio.Event()
+
+            async def endless(text):
+                speaking.set()
+                await asyncio.Event().wait()
+
+            robot.links[-1].say_answer = endless
+            await robot.runtime.send_message("Erzähl etwas.")
+            await asyncio.wait_for(speaking.wait(), 5)
+            robot.runtime.fail_disconnect("NAOqi link dropped: Socket closed")
+            await until(lambda: robot.nao.closed)
+            assert conversation.closed and robot.runtime._conversation is None
+            assert robot.runtime.connection.failure == "NAOqi link dropped: Socket closed"
+            assert robot.runtime.conversation_state == "idle" and robot.runtime.transcript == []
+            queue, picture = robot.runtime.open_stream()
+            assert picture["conversation_state"] == "idle" and picture["transcript"] == []
+            assert conversation_tasks() == []
+
+    run(scenario)
 
 
 def test_refused_connect_keeps_the_failure(tmp_path) -> None:

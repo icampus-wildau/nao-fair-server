@@ -27,7 +27,7 @@ Payload fields and validation ranges are defined by `nao_fair/models.py` and
 
 | Operation | Runtime effect |
 |---|---|
-| Apply `robot` or `llm` | Rebuild the robot pipeline, return to Idle, discard model context, keep transcript; stop a browser microphone test |
+| Apply `robot` or `llm` | Close and reopen the robot's Zuruf session with the new project (until B3 applies it to the running session), return to Idle, forget the conversation and its visible lines; stop a browser microphone test. Without a robot (test driver) the transcript stays |
 | Apply `interactions` | Update mappings and reconcile dialog position; keep the conversation and context |
 | Direct volume/speed slider | Persist on release and retune audio, keeping the conversation and context |
 | Load/save scenario or save library text | No change to applied runtime configuration |
@@ -113,8 +113,24 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
   The microphone bridge is needed for a robot conversation, not for attaching
   the robot. Bridge redial or conversation failure keeps the NAOqi connection;
   a failed NAOqi health check disconnects it.
-- The bridge is a Zuruf audio source (`robot/bridge_audio.py`), read by the Zuruf
-  session once a device is attached (until then the booth pipeline reads it). It checks the
+- The robot's conversation is one embedded Zuruf session (`conversation.py`), opened
+  by `runtime.py` after the NAOqi link is up with a `robot/device.py` `Nao` device bound
+  to the link, and closed before the link closes (disconnect, NAOqi loss, robot switch,
+  server shutdown). Connect does not wait for it. A session that fails to open (no
+  cloud keys, for example) reports `action.failed` with action `conversation`; the
+  robot stays connected for phrases, gestures, dialogs and Armed, and the next
+  activation or typed message tries to open it again. A teardown while the session
+  still opens waits for it and closes it; events of a closed or replaced session are
+  dropped. Closing an operator window never touches the session.
+- Conversation state, visible conversation lines, idle reset and conversation errors
+  come from the session's events: the four states from each event's display state,
+  user and assistant lines as they enter Zuruf's history, `history_cleared` (idle
+  reset via `[session] history_reset_seconds`, stop phrase, stop-and-clear) clears the
+  lines once, and an `error` event reports `action.failed` (`conversation`). Fair has
+  no history timer of its own. Activation, interrupt, clear and typed text use the
+  session's public operations.
+- The bridge is a Zuruf audio source (`robot/bridge_audio.py`), read by the robot's
+  Zuruf session through the attached device. It checks the
   format announcement before audio (16 kHz mono PCM16, whole samples) and reads
   the bridge version and dropped chunks from status messages. A broken contract,
   a released robot microphone or a lost socket is a loss: the Zuruf session ends
@@ -135,16 +151,18 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
   Idle. Opening/reconnecting a browser receives a `picture` with connection,
   applied configuration, conversation state, known robots, and finished
   transcript lines. Press flashes, drafts, and secret values are not replayed.
-- Transcript lives in server memory. Disconnect, a different robot, clearing
-  model context (including its idle timeout), or restarting the server clears
-  it. Apply keeps it; a browser reload receives the retained lines. Stopping a
-  conversation without clearing context keeps the transcript until a clear.
+- Transcript lives in server memory until D2 renders the gateway history. Disconnect,
+  a different robot, a cleared conversation (including Zuruf's idle reset), a robot or
+  LLM Apply with a robot, or restarting the server clears it; a browser reload
+  receives the retained lines. Stopping a conversation without clearing keeps it.
+  Fixed phrases and dialog lines are added by Fair and are not part of Zuruf's
+  history (C5), so an idle reset only happens after a conversation turn.
 - Browser microphone tests use the applied cloud pipeline with browser audio and
-  speech. They start only on operator action, permit one test at a time, and
+  speech (still the old booth pipeline until E1–E3 move them to Realtime). They start only on operator action, permit one test at a time, and
   require no robot connection. The deterministic test driver is a separate
   mechanism used only by the test server.
 
-Sources: `runtime.py`, `robot/live.py`, `robot/bridge_audio.py`, `browser_audio.py`; tests in
+Sources: `runtime.py`, `conversation.py`, `robot/device.py`, `robot/live.py`, `robot/bridge_audio.py`, `browser_audio.py`; tests in
 `test_pending_connection.py`, `test_disconnect.py`, `test_audio_and_probe.py`, `test_bridge_microphone.py`,
 `test_pipeline_lifecycle.py`, `test_event_stream.py`, `test_browser_pipeline.py`.
 
