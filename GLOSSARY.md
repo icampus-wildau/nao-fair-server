@@ -59,8 +59,8 @@ The scenario last loaded into the draft, even if the draft has since changed.
 _Avoid_: Active setup, applied configuration
 
 **Apply**:
-Making a draft become the applied configuration; labeled Übernehmen in the app.
-_Avoid_: Save, activate
+Making a draft become the applied configuration. With a robot connected the app labels this **Speichern und übertragen** and sends it to the robot. Without a robot the label is **Lokal speichern**; the configuration stays on the server until the next connection.
+_Avoid_: Save scenario, activate
 
 **Save scenario**:
 Storing the draft combination as a scenario; labeled Aktualisieren when updating the selected scenario.

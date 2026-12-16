@@ -7,8 +7,10 @@ Payload fields and validation ranges are defined by `nao_fair/models.py` and
 
 ## Configuration and scenarios
 
-- The browser holds drafts. **Übernehmen** applies them; **Zurücksetzen** returns
-  to the applied values. Both editing and Apply work without a connected robot.
+- The browser holds drafts. With a robot connected, **Speichern und übertragen**
+  applies them and sends them to the robot. Without a robot, **Lokal speichern**
+  applies them on the server only; the next successful connection sends that
+  applied configuration. **Zurücksetzen** returns to the applied values.
 - A scenario stores the language draft and interaction mappings, including
   dialogs, the active dialog, and Armed. Robot/audio settings stay outside it.
   Prompt selections refer to content ids: loading uses the latest saved wording.

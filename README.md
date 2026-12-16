@@ -37,7 +37,7 @@ The robot libraries come from PyPI. OpenAI and Gladia keys are set in the app un
 uv run nao-fair   # http://127.0.0.1:8000 ; Ctrl+C stops it
 ```
 
-The process starts with no robot connected. Prompts, scenarios, dialogs, and settings can be edited before a connection. Loading or saving a scenario leaves the runtime unchanged; **Übernehmen** applies configuration. A successful connection sends the applied configuration. The microphone bridge is required for a conversation, while other robot controls work over NAOqi alone.
+The process starts with no robot connected. Prompts, scenarios, dialogs, and settings can be edited before a connection. Loading or saving a scenario leaves the runtime unchanged; **Lokal speichern** applies configuration on the server. With a robot connected, **Speichern und übertragen** also sends it to the robot. A successful connection sends the applied configuration. The microphone bridge is required for a conversation, while other robot controls work over NAOqi alone.
 
 The first start initializes a database with built-in settings, a German system
 prompt, and a short, friendly personality. Knowledge, local context, pronunciation
