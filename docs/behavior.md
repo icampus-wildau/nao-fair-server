@@ -81,6 +81,14 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
   The microphone bridge is needed for a robot conversation, not for attaching
   the robot. Bridge redial or conversation failure keeps the NAOqi connection;
   a failed NAOqi health check disconnects it.
+- The bridge is a Zuruf audio source (`robot/bridge_audio.py`), read by the Zuruf
+  session once a device is attached (until then the booth pipeline reads it). It checks the
+  format announcement before audio (16 kHz mono PCM16, whole samples) and reads
+  the bridge version and dropped chunks from status messages. A broken contract,
+  a released robot microphone or a lost socket is a loss: the Zuruf session ends
+  a listening turn and redials; the operator sees the bridge as not ready.
+  Switching capture off closes the socket and is no loss (bridge readiness
+  unknown, no warning). A new connection never continues the previous one.
 - Disconnect stops speech and conversation, cancels a running gesture, clears
   model context and transcript, closes the laptop's bridge socket, and releases
   Standby. It preserves applied configuration and the current posture. The robot
@@ -104,8 +112,8 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
   require no robot connection. The deterministic test driver is a separate
   mechanism used only by the test server.
 
-Sources: `runtime.py`, `robot/live.py`, `browser_audio.py`; tests in
-`test_pending_connection.py`, `test_disconnect.py`, `test_audio_and_probe.py`,
+Sources: `runtime.py`, `robot/live.py`, `robot/bridge_audio.py`, `browser_audio.py`; tests in
+`test_pending_connection.py`, `test_disconnect.py`, `test_audio_and_probe.py`, `test_bridge_microphone.py`,
 `test_pipeline_lifecycle.py`, `test_event_stream.py`, `test_browser_pipeline.py`.
 
 ## Gestures and actions

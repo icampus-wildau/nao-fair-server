@@ -438,6 +438,9 @@ async def _fetch_releases() -> dict[str, dict[str, str]]:
 
 def _bridge_version(runtime: Any) -> str | None:
     link = getattr(runtime, "_link", None)
+    microphone = getattr(link, "microphone", None)
+    if getattr(microphone, "state", None) == "ready" and microphone.bridge_version:
+        return microphone.bridge_version
     session = getattr(link, "session", None)
     transport = getattr(session, "_transport", None)
     client = getattr(transport, "_session", None)
