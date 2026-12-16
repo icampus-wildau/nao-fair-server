@@ -17,11 +17,11 @@ It listens on `127.0.0.1:8000` and can be accessed via the [NAO Fair frontend](h
 
 The server supports Python **3.12** only. The robot extra also needs Linux x86-64: `naoqi-control` requires Python 3.12, and the locked [`qi`](https://pypi.org/project/qi/) wheel has no Windows or Linux ARM build. On Windows, use WSL or the Dev Container in [INSTALL.md](INSTALL.md).
 
-The conversation engine is [Zuruf](https://github.com/vschroeter/Zuruf) with its `webrtc` extra, embedded in this process and used through its public Python API; there is no other conversation path ([architecture](docs/behavior.md#architecture)). Zuruf is not on PyPI yet: `pyproject.toml` takes it from Git at a full commit SHA (`[tool.uv.sources]`), and Pipecat comes only through Zuruf. Installing therefore needs Git. To move the pin, change the `rev` there to the new full SHA and run `uv lock`; the frontend pins `zuruf-client` to the same SHA.
+The conversation engine is [Zuruf](https://github.com/vschroeter/Zuruf) with its `webrtc` extra, embedded in this process and used through its public Python API; there is no other conversation path ([architecture](docs/behavior.md#architecture)). Zuruf is not on PyPI yet: `pyproject.toml` takes it from Git at a full commit SHA (`[tool.uv.sources]`), and Pipecat comes only through Zuruf. Installing therefore needs Git, and, while the Zuruf repository is private, a GitHub account that can read it (for example `gh auth login` and `gh auth setup-git`). To move the pin, change the `rev` there to the new full SHA and run `uv lock`; the frontend pins `zuruf-client` to the same SHA.
 
 ## Setup
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git. uv uses a Python 3.12 from `PATH` or installs its own.
 
 ```bash
 git clone https://github.com/icampus-wildau/nao-fair-server.git
