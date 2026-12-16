@@ -7,10 +7,12 @@ module and grow no route, flag, or environment variable for the driver.
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import uvicorn
 from fastapi import APIRouter, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+from zuruf import Answer, Credentials, ProjectOverlay, ServiceError, ZurufDevice, ZurufProject, ZurufSession
 
 from nao_fair.app import create_app
 from nao_fair.runtime import ApiError, Runtime
@@ -20,8 +22,16 @@ _router = APIRouter()
 
 
 def create_test_app() -> FastAPI:
-    app = create_app(driver=TestDriver(name="NAO-Messe"), serve_frontend=False)
+    services = BrowserTestServices()
+    app = create_app(
+        driver=TestDriver(name="NAO-Messe"),
+        serve_frontend=False,
+        open_session=services.open,
+        prepare_project=services.prepare,
+    )
+    app.state.browser_test_services = services
     app.include_router(_router)
+    app.include_router(_browser_router)
     return app
 
 
@@ -114,6 +124,82 @@ async def post_test_driver(request: Request) -> Response:
     except (ValueError, RuntimeError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------- browser microphone test
+# The page's browser test (vschroeter/Zuruf#497) runs its real Zuruf session, gateway and
+# WebRTC call; only the cloud services are fakes: Zuruf's fake STT, which hears the same
+# demo text in every turn, and scripted answers instead of the model. No keys are used.
+
+_browser_router = APIRouter(prefix="/api/test/browser-test")
+
+
+class BrowserTestServices:
+    """Session hooks and answer backend for the browser test; each turn takes the next
+    scripted answer: sentences streamed ``pause`` seconds apart, or a service failure."""
+
+    def __init__(self) -> None:
+        self.script: list[dict] = []
+        self.questions: list[str] = []
+
+    def prepare(self, project: ZurufProject) -> ZurufProject:
+        overlay = ProjectOverlay(
+            label="browser test services",
+            services={
+                "stt": {"provider": "fake", "vocabulary": [], "options": {}},
+                "llm": {"provider": "fake"},
+            },
+            session={
+                "turn_detection": "vad",
+                "silence_seconds": 0.6,
+                "delivery_timeout_seconds": 60.0,
+                "feedback": {"cooldown_seconds": 0.0},
+            },
+        )
+        return project.with_overlay(overlay)
+
+    async def open(self, project: ZurufProject, credentials: Credentials, device: ZurufDevice) -> ZurufSession:
+        return await ZurufSession.open(project, credentials=Credentials({}), device=device, backend=self)
+
+    async def reply(self, question: str, *, on_text=None, **_: Any) -> Answer:
+        self.questions.append(question)
+        step = self.script.pop(0) if self.script else {"sentences": ["Ja."]}
+        if step.get("fail"):
+            raise ServiceError(step["fail"])
+        sentences = step["sentences"]
+        for index, sentence in enumerate(sentences):
+            if index:
+                await asyncio.sleep(step.get("pause", 0.0))
+            if on_text is not None:
+                # The space after a sentence tells Zuruf it is complete, as a model's stream does.
+                await on_text(sentence if index == len(sentences) - 1 else sentence + " ")
+        return Answer(text=" ".join(sentences), model="scripted", language="de")
+
+
+@_browser_router.post("/script")
+async def script_browser_answers(request: Request) -> dict:
+    """Replaces the queued answers: ``[{"sentences": [...], "pause": s} | {"fail": code}]``."""
+    services: BrowserTestServices = request.app.state.browser_test_services
+    services.script[:] = await request.json()
+    services.questions.clear()
+    return {"queued": len(services.script)}
+
+
+@_browser_router.get("/state")
+def browser_test_state(request: Request) -> dict:
+    services: BrowserTestServices = request.app.state.browser_test_services
+    runtime: Runtime = request.app.state.runtime
+    with runtime.lock:
+        test = runtime.browser_test
+    session = test.session if test is not None else None
+    gateway = test.gateway if test is not None else None
+    return {
+        "running": test is not None,
+        "state": str(session.state) if session is not None else None,
+        "history": [dict(message) for message in session.history] if session is not None else [],
+        "clients": [client.role for client in gateway.clients] if gateway is not None else [],
+        "questions": services.questions,
+    }
 
 
 def main() -> None:

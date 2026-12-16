@@ -187,8 +187,18 @@ Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
 - A test ends, closing its session and its WebRTC calls before releasing the
   ownership, on `stop`, when the socket closes (navigation, lost window), on a setup
   failure or after 60 s, when no browser call is there for 60 s, on a robot or language
-  Apply and on shutdown. Until E2 switches the UI, the old `/api/browser-audio` socket
-  only answers that the test is not available.
+  Apply and on shutdown.
+- The page (System → Tests) asks for the microphone only on **Mikrofontest starten**
+  (echo cancellation on), then opens the owner socket and calls the session with the
+  OpenAI Agents SDK over WebRTC, text output and the extensions `input.activate`,
+  `state` and `output_text.played`; a refused negotiation ends the test with a
+  message. It activates the first turn and each **Weiter zuhören**; follow-up stays
+  Zuruf's. While it speaks an answer it mutes the track, never stops it (a call
+  without media for 3 s ends), and reports a sentence as played only after it
+  sounded, `done` only after that and the item's `response.done`. After a dropped call
+  it asks for a new secret and calls again (three tries, at most five a minute). Stop,
+  leaving the tests, a denied microphone, a closed socket or `closed` end the tracks,
+  the call, the timers and the socket.
 
 Sources: `runtime.py`, `conversation.py`, `robot/device.py`, `robot/live.py`, `robot/bridge_audio.py`, `browser_test.py`; tests in
 `test_pending_connection.py`, `test_disconnect.py`, `test_audio_and_probe.py`, `test_bridge_microphone.py`,
