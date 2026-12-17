@@ -23,6 +23,7 @@ from nao_fair.settings import Settings
 from nao_fair.store import Store
 from nao_fair.test_driver import TestDriver
 from nao_fair.models import (
+    AdvancedDraft,
     AudioUpdate,
     ApplyRequest,
     ConfirmDelete,
@@ -236,6 +237,17 @@ def get_applied_content(request: Request) -> dict:
 async def apply_config(request: Request) -> dict:
     body = await _body(request, ApplyRequest)
     return await _runtime(request).apply(body.screen, body.draft, body.expected_revision)
+
+
+@router.get("/config/advanced")
+async def get_advanced(request: Request) -> dict:
+    return await asyncio.to_thread(_runtime(request).advanced_view)
+
+
+@router.post("/config/advanced/check")
+async def check_advanced(request: Request) -> dict:
+    body = await _body(request, AdvancedDraft)
+    return await asyncio.to_thread(_runtime(request).check_advanced, body.zuruf_settings)
 
 
 @router.post("/conversation/start")

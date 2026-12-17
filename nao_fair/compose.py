@@ -15,6 +15,7 @@ from typing import Any
 
 from zuruf import Credentials, ProjectOverlay, ZurufProject
 
+from nao_fair.advanced import overlay as advanced_overlay
 from nao_fair.models import Applied
 from nao_fair.secrets import ENV_NAMES, SecretStore
 
@@ -55,19 +56,56 @@ def base_project() -> ZurufProject:
 
 
 def compose_project(
-    applied: Applied, content: Mapping[str, str], robot_name: str | None = None
+    applied: Applied,
+    content: Mapping[str, str],
+    robot_name: str | None = None,
+    *,
+    advanced: Mapping[str, Any] | None = None,
 ) -> ZurufProject:
-    """The conversation's project: the base with the applied overlay.
+    """The conversation's project: the base, the applied overlay, then the advanced one.
 
     ``content`` is the Markdown captured at the last LLM Apply (``Runtime.applied_content``),
     so library edits change nothing until the next Apply. ``robot_name`` is the connected
     robot's name; without one (the browser test) the assistant is called NAO.
+    ``advanced`` replaces ``applied.zuruf_settings``, e.g. to check a draft before Apply.
+    The advanced settings win over the curated ones (vschroeter/Zuruf#624).
     """
-    return base_project().with_overlay(applied_overlay(applied, content, robot_name))
+    settings = dict(applied.zuruf_settings if advanced is None else advanced)
+    project = base_project().with_overlay(applied_overlay(applied, content, robot_name, advanced=settings))
+    extra = effective_advanced(applied, settings)
+    return project.with_overlay(advanced_overlay(extra)) if extra else project
+
+
+def effective_advanced(applied: Applied, settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The advanced settings that take effect: with the LLM switched off, its table is ignored.
+
+    The robot screen's LLM switch stays the operator's one way to turn answers off.
+    """
+    result = dict(settings)
+    services = result.get("services")
+    if not applied.llm_enabled and isinstance(services, Mapping) and "llm" in services:
+        services = {key: value for key, value in services.items() if key != "llm"}
+        if services:
+            result["services"] = services
+        else:
+            del result["services"]
+    return result
+
+
+def switched_provider(settings: Mapping[str, Any], service: str, curated: str) -> str | None:
+    """The provider the advanced settings choose for ``service`` instead of ``curated``."""
+    services = settings.get("services")
+    table = services.get(service) if isinstance(services, Mapping) else None
+    provider = table.get("provider") if isinstance(table, Mapping) else None
+    return provider if isinstance(provider, str) and provider != curated else None
 
 
 def applied_overlay(
-    applied: Applied, content: Mapping[str, str], robot_name: str | None = None
+    applied: Applied,
+    content: Mapping[str, str],
+    robot_name: str | None = None,
+    *,
+    advanced: Mapping[str, Any] | None = None,
 ) -> ProjectOverlay:
     """What the operator applied, as Zuruf settings over the base project.
 
@@ -78,7 +116,17 @@ def applied_overlay(
     material is always part of the instruction (vschroeter/Zuruf#477). Hardware
     settings (volume, speech speed, TTS language, posture, microphone) and the NAO's
     pronunciation rules stay with Fair; see ``pronunciation``.
+
+    When the advanced settings choose another STT or LLM provider, the curated block of
+    that service is left out, so no Gladia option ends up under another provider; the STT
+    vocabulary is kept, as it applies to every provider.
     """
+    settings = effective_advanced(applied, applied.zuruf_settings if advanced is None else advanced)
+    services: dict[str, Any] = {"stt": _stt(applied), "llm": _llm(applied)}
+    if stt := switched_provider(settings, "stt", "gladia"):
+        services["stt"] = {"provider": stt, "vocabulary": enabled_vocabulary(applied)}
+    if applied.llm_enabled and switched_provider(settings, "llm", "openai"):
+        del services["llm"]
     name = (robot_name or "").strip() or DEFAULT_ROBOT_NAME
     prompt = {
         field: text
@@ -103,7 +151,7 @@ def applied_overlay(
             "aliases": [alias for alias in NAME_ALIASES if alias.casefold() != name.casefold()],
         },
         "knowledge": {"documents": documents},
-        "services": {"stt": _stt(applied), "llm": _llm(applied)},
+        "services": services,
         "session": {
             "listen_seconds": applied.listen_seconds,
             "follow_up_delay_seconds": applied.follow_up_delay_seconds,

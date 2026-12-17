@@ -93,6 +93,7 @@ say which socket carries what.
 | Operation | Runtime effect |
 |---|---|
 | Apply `robot` or `llm` | Switch the running Zuruf session to the new project (`session.apply(when="now")`, which interrupts a running turn), close the follow-up window, forget the conversation and its visible lines even when no setting changed, set the microphone/speech-recognition input, return to Idle; stop a browser microphone test. Also without a session (test driver, failed session) the lines go |
+| Apply `advanced` | As `robot` and `llm`, after the check of the [advanced settings](#advanced-zuruf-settings) |
 | Apply `interactions` | Update mappings and reconcile dialog position; keep the conversation and context |
 | Direct volume/speed slider | Persist on release and retune audio, keeping the conversation and context |
 | Load/save scenario or save library text | No change to applied runtime configuration |
@@ -169,13 +170,57 @@ microphone and the pronunciation rules (`compose.pronunciation`) stay with Fair 
 the robot's own speech. Operator secrets win over environment values and reach the
 session only as `Credentials`, never in the overlay.
 
+### Advanced Zuruf settings
+
+**System → Erweitert** sets Zuruf settings that have no form of their own
+(vschroeter/Zuruf#624): answer limits, holding phrases and other phrases, session
+timings, another STT or LLM provider or model. They are a free-form overlay in the
+shape of Zuruf's `ProjectOverlay`, stored as `zuruf_settings` in the applied state and
+applied as the screen `advanced` through the same draft, revision and Apply as the other
+screens (an Apply like `robot` or `llm`: the session switches and forgets the
+conversation). Scenarios do not carry them.
+
+- **Composition** (`compose.py`). The overlay `NAO Fair advanced settings` is applied
+  after the curated one and wins. When it chooses another `services.stt.provider` than
+  `gladia`, the curated Gladia options are left out and the STT vocabulary is kept; when
+  it chooses another `services.llm.provider` than `openai`, the curated model,
+  temperature and token limit are left out. With the robot screen's **Modell im
+  Gespräch** off, its `services.llm` is ignored, so that switch still turns answers off.
+  The curated screens name each field the overlay overrides.
+- **Allowed** (`advanced.py`, enforced by the server): `answer`, `phrases`, `session`
+  except `activation`, `commands`, `recordings_directory` and `trace_directory`,
+  `services.stt`, `services.llm`. Everything else (`services.tts`, `audio`, `plugins`,
+  `providers`, `assistant`, `prompt`, `knowledge`, `language`, `name`) is a finding.
+  Recordings and traces are excluded because they would write visitor audio and text to
+  disk.
+- **Form.** `GET /api/config/advanced` serves the allowed part of
+  `ZurufProject.schema()` with its `$ref`s resolved, the stored settings, and the
+  allowed part of the project without them (`base`, the form's placeholders, with every
+  phrase of the conversation language) and with them (`effective`). A new Zuruf setting
+  in that part appears without work in Fair. The frontend renders tables, strings,
+  numbers, booleans, enums, string lists and option maps; anything else is set in the
+  TOML editor, which edits the same overlay.
+- **Checks.** `POST /api/config/advanced/check` returns findings: the allowlist, keys
+  (a key name such as `api_key` or a value that looks like a key; no value is ever
+  echoed), the `ProjectOverlay` parse, the composition, and `project.check(credentials)`.
+  A missing key is a warning, as the other screens apply without keys; an error the
+  project already has without the overlay is a warning there, too. Apply runs the same
+  check and refuses any error with HTTP 422, before the revision check and before
+  anything changes.
+- **Limits.** Keys never go into the overlay. A provider without a Fair key slot (for
+  example Anthropic or Deepgram) reads its key from the server's environment, and only
+  if its Zuruf extra is installed; the check reports a missing extra as an error and a
+  missing key as a warning. The robot and the browser speak themselves, so no TTS
+  setting has an effect.
+
 Scenarios (`/api/scenarios`) are the only stored combinations. Presets, setups,
 `active_setup_id` and the stored prompt snapshot are gone without a migration: a
 database that still has their tables or keys starts and keeps them untouched, and
 nothing reads them (vschroeter/Zuruf#500).
 
-Sources: `runtime.py`, `compose.py`, `scenarios.py`; tests in
-`test_mvp_validation.py`, `test_applied_content.py`, `test_operator_ux.py`.
+Sources: `runtime.py`, `compose.py`, `advanced.py`, `scenarios.py`; tests in
+`test_mvp_validation.py`, `test_applied_content.py`, `test_operator_ux.py`,
+`test_advanced_settings.py`.
 
 ## Connection, conversation, and transcript
 
