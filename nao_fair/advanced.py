@@ -33,8 +33,11 @@ SESSION_EXCLUDED = ("activation", "commands", "recordings_directory", "trace_dir
 stop command; recordings and traces would write visitor audio and text to disk."""
 
 _SECRET_KEY = re.compile(
-    r"(api[_-]?key|token|secret|password|passwd|authorization|bearer)", re.IGNORECASE
+    r"(^|[_-])(api[_-]?key|key|token|secret|password|passwd|authorization|bearer)$",
+    re.IGNORECASE,
 )
+"""A key name that ends in a credential word (``api_key``, ``access_token``); not a count
+such as ``max_tokens`` or a name such as ``secret_env``."""
 _SECRET_VALUE = re.compile(r"^(sk-|sk_|gsk_|xai-|Bearer\s)", re.IGNORECASE)
 _ALLOWED_SECRET_KEYS = ("secret_env",)
 """``secret_env`` names an environment variable, never a key."""

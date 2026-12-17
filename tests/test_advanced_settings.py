@@ -133,6 +133,10 @@ def test_keys_never_enter_the_overlay(client):
         "ok"
     ]
     assert _check(client, {"services": {"llm": {"secret_env": "MY_LLM_KEY"}}})["ok"]
+    assert not _check(
+        client, {"services": {"llm": {"options": {"access_token": "x"}}}}
+    )["ok"]
+    assert _check(client, {"services": {"llm": {"max_tokens": 300}}})["ok"]
 
 
 def test_a_missing_key_is_a_warning_not_an_error(client):
