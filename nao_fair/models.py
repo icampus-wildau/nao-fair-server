@@ -19,11 +19,15 @@ from pydantic import (
 
 from nao_fair.catalog import (
     BINDING_MOTIONS,
+    FEEDBACK_CLASSES,
     GLADIA_REGIONS,
     LANGUAGE_PATTERN,
+    LIST_PHRASES,
+    PHRASE_KEYS,
     SENSOR_IDS,
     SPEECH_SPEED_RANGE,
     TIMING_RANGES,
+    VOICE_COMMANDS,
 )
 
 
@@ -31,7 +35,7 @@ def _number(name: str, value: object) -> object:
     """Reject a value outside the catalog range; the message names the range, never clamps."""
     spec = TIMING_RANGES[name]
     low, high = spec["min"], spec["max"]
-    unit = f"{low:g} to {high:g} seconds"
+    unit = f"{low:g} to {high:g}" + (" seconds" if name.endswith("_seconds") else "")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"must be a number from {unit}")
     if spec.get("integer") and not isinstance(value, int):
@@ -57,12 +61,63 @@ def _ranged(name: str, kind: type) -> object:
     return Annotated[kind, BeforeValidator(partial(_number, name))]
 
 
+def _optional_number(name: str, value: object) -> object:
+    return None if value is None else _number(name, value)
+
+
+def _optional(name: str, kind: type) -> object:
+    """An optional catalog setting: ``None`` (empty) is Zuruf's default."""
+    return Annotated[kind | None, BeforeValidator(partial(_optional_number, name))]
+
+
+def _feedback(value: dict[str, bool]) -> dict[str, bool]:
+    if unknown := sorted(set(value) - set(FEEDBACK_CLASSES)):
+        raise ValueError(f"unknown feedback class {', '.join(unknown)}")
+    return {key: value[key] for key in FEEDBACK_CLASSES if key in value}
+
+
+def _voice_commands(value: list[str]) -> list[str]:
+    return [name for name in VOICE_COMMANDS if name in value]
+
+
+def _phrases(value: dict[str, str | list[str]]) -> dict[str, str | list[str]]:
+    """The set German phrases in catalog order; an empty text or list is unset."""
+    if unknown := sorted(set(value) - set(PHRASE_KEYS)):
+        raise ValueError(f"unknown phrase {', '.join(unknown)}")
+    result: dict[str, str | list[str]] = {}
+    for key in PHRASE_KEYS:
+        if key not in value:
+            continue
+        item = value[key]
+        if key in LIST_PHRASES:
+            if not isinstance(item, list):
+                raise ValueError(f"phrase {key} must be a list of texts")
+            texts = [text.strip() for text in item if text.strip()]
+            if texts:
+                result[key] = texts
+        else:
+            if not isinstance(item, str):
+                raise ValueError(f"phrase {key} must be a text")
+            if item.strip():
+                result[key] = item.strip()
+    return result
+
+
 ListenSeconds = _ranged("listen_seconds", float)
 HistoryResetSeconds = _ranged("history_reset_seconds", float)
 ResponseTimeoutSeconds = _ranged("response_timeout_seconds", float)
 FollowUpDelaySeconds = _ranged("follow_up_delay_seconds", float)
 EndpointingSeconds = _ranged("endpointing_seconds", float)
 MaxUtteranceSeconds = _ranged("max_utterance_seconds", int)
+HoldingLateSeconds = _optional("holding_late_seconds", float)
+FeedbackCooldownSeconds = _optional("feedback_cooldown_seconds", float)
+AnswerTimeoutSeconds = _optional("answer_timeout_seconds", float)
+HistoryTurns = _optional("history_turns", int)
+ReasoningEffort = Literal["none", "low", "medium", "high"]
+VoiceCommand = Literal["repeat", "start_over"]
+FeedbackSwitches = Annotated[dict[str, bool], AfterValidator(_feedback)]
+VoiceCommands = Annotated[list[VoiceCommand], AfterValidator(_voice_commands)]
+Phrases = Annotated[dict[str, str | list[str]], AfterValidator(_phrases)]
 SpeechSpeed = Annotated[
     int, Field(ge=SPEECH_SPEED_RANGE["min"], le=SPEECH_SPEED_RANGE["max"])
 ]
@@ -308,6 +363,19 @@ class Applied(ApiModel):
     active_dialog_id: str | None = None
     autostart_enabled: bool = True
     zuruf_settings: ZurufSettings = Field(default_factory=dict)
+    # Latency and announcements (vschroeter/Zuruf#632). The defaults keep the behaviour
+    # of a database from before: None or empty is Zuruf's default.
+    reasoning_effort: ReasoningEffort | None = None
+    prompt_warmup: bool = False
+    history_turns: HistoryTurns = None
+    answer_timeout_seconds: AnswerTimeoutSeconds = None
+    follow_up: bool = True
+    holding_phrases_enabled: bool = False
+    holding_late_seconds: HoldingLateSeconds = None
+    feedback: FeedbackSwitches = Field(default_factory=dict)
+    feedback_cooldown_seconds: FeedbackCooldownSeconds = None
+    voice_commands: VoiceCommands = Field(default_factory=list)
+    phrases: Phrases = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def check_ranges(self) -> Applied:
@@ -357,6 +425,13 @@ class RobotDraft(ApiModel):
     history_reset_seconds: HistoryResetSeconds
     response_timeout_seconds: ResponseTimeoutSeconds
     follow_up_delay_seconds: FollowUpDelaySeconds
+    follow_up: bool = True
+    holding_phrases_enabled: bool = False
+    holding_late_seconds: HoldingLateSeconds = None
+    feedback: FeedbackSwitches = Field(default_factory=dict)
+    feedback_cooldown_seconds: FeedbackCooldownSeconds = None
+    voice_commands: VoiceCommands = Field(default_factory=list)
+    phrases: Phrases = Field(default_factory=dict)
 
 
 class LlmDraft(ApiModel):
@@ -374,6 +449,10 @@ class LlmDraft(ApiModel):
     personality_id: str = Field(min_length=1)
     tts_replacements: list[Replacement]
     stt_vocabulary: list[VocabularyTerm]
+    reasoning_effort: ReasoningEffort | None = None
+    prompt_warmup: bool = False
+    history_turns: HistoryTurns = None
+    answer_timeout_seconds: AnswerTimeoutSeconds = None
 
 
 class InteractionsDraft(ApiModel):

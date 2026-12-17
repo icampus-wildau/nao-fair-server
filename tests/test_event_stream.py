@@ -116,6 +116,10 @@ def test_event_stream_picture_then_live_reports(tmp_path) -> None:
             "follow_up_delay_seconds",
             "endpointing_seconds",
             "max_utterance_seconds",
+            "holding_late_seconds",
+            "feedback_cooldown_seconds",
+            "answer_timeout_seconds",
+            "history_turns",
         }
 
 

@@ -136,6 +136,21 @@ The applied fields carry Zuruf's names (no aliases):
 | `tts_language` | two lowercase letters | the NAO's own TTS, stays with Fair |
 | `speech_speed` | whole number 50 to 400 % (`catalog.SPEECH_SPEED_RANGE`) | the NAO's own TTS, stays with Fair |
 | `temperature`, `max_tokens` | 0 to 2; whole number 1 to 128000 | `[services.llm]` |
+| `holding_late_seconds` | empty or 0.1 to 10 s | `[session.holding_phrases] late_seconds`, above 0 to 10 |
+| `feedback_cooldown_seconds` | empty or 0 to 3600 s | `[session.feedback] cooldown_seconds`, 0 to 3600 |
+| `answer_timeout_seconds` | empty or 1 to 300 s | `[answer] timeout_seconds`, above 0 |
+| `history_turns` | empty or whole number 0 to 1000 | `[answer] history_turns`, 0 and more |
+| `reasoning_effort` | empty, `none`, `low`, `medium`, `high` (`catalog.REASONING_EFFORTS`) | `[services.llm] reasoning_effort` |
+| `feedback` | switches of `catalog.FEEDBACK_CLASSES` only | `[session.feedback] <class>` |
+| `voice_commands` | `repeat`, `start_over` (`catalog.VOICE_COMMANDS`) | `[session.commands] enabled`, after `stop` |
+| `phrases` | the keys of `catalog.PHRASE_KEYS`; lists for holding phrases and commands | `[phrases.de]` |
+
+The optional fields of vschroeter/Zuruf#632 are empty (`null`, or no key) by default,
+which means Zuruf's default. `/api/robot/capabilities` also lists `reasoning_efforts`,
+`feedback_classes` and `voice_commands`; `GET /api/config/zuruf-defaults` names
+Zuruf's values for empty fields (answer limits, holding delay, feedback switches and
+cooldown, and the built-in German phrases), which the screens show as placeholders.
+Phrases are trimmed, and an empty text or list is unset.
 
 `speech_speed` has one range for Apply, the audio slider and the Studio: NAO's
 ALTextToSpeech accepts its `speed` parameter from 50 to 400 %, and the browser test
@@ -158,12 +173,29 @@ captured at the last language Apply.
 | `{robot_name}` in that text | `{assistant_name}`, filled by Zuruf from `[assistant] name` |
 | robot name (NAO without a robot) | `[assistant] name`; aliases `NAO`, `Nau`, `Now` match the name in voice commands, never rewrite a transcript |
 | enabled STT vocabulary | `[services.stt] vocabulary` (Zuruf adds the name) |
-| `llm_model`, `temperature`, `max_tokens` | `[services.llm]` OpenAI Responses; `llm_enabled = false` is provider `none` |
+| `llm_model`, `temperature`, `max_tokens`, `reasoning_effort` | `[services.llm]` OpenAI Responses; `llm_enabled = false` is provider `none` |
+| `prompt_warmup` (Studio → Modell) | `[answer] prompt_warmup`: `on_activation` or `off` |
+| `history_turns`, `answer_timeout_seconds` (Studio → Modell) | `[answer] history_turns`, `timeout_seconds`, when set |
+| `follow_up` (Roboter → Sprache & Audio) | `[session] follow_up` |
+| `holding_phrases_enabled`, `holding_late_seconds` (Roboter → Ansagen & Befehle) | `[session.holding_phrases]` with `mode = "delay"` (Fair has no intent classes) and `prewarm = false` (nothing to synthesize); without the switch no section |
+| `feedback`, `feedback_cooldown_seconds` | `[session.feedback]`: the set switches and the cooldown |
+| `voice_commands` | `[session.commands] enabled = ["stop", ...]`; `stop` is always on |
+| `phrases` | `[phrases.de]`: holding phrases, the feedback texts and the command phrases |
 | timing and Gladia fields | as in the table above |
 
-The base fixes manual activation, Smart Turn, follow-up, `barge_in = false`, no
-wakeword, the stop command with `stop_clears_history`, Zuruf's default spoken
-feedback and one clock provider (`[providers.clock]`, Europe/Berlin). HTML comments
+The base fixes manual activation, Smart Turn, `barge_in = false`, no wakeword, the
+stop command with `stop_clears_history` and one clock provider (`[providers.clock]`,
+Europe/Berlin). The defaults of the fields of vschroeter/Zuruf#632 keep the behaviour
+from before: follow-up on, no holding phrases, only `stop`, Zuruf's spoken feedback
+and phrases. The `timeout` feedback also covers "nobody spoke after the activation"
+(`no_speech`) until Zuruf has a class of its own (vschroeter/Zuruf#631); a new class is
+one entry in `catalog.FEEDBACK_CLASSES` and the frontend's table.
+
+Holding phrases and spoken feedback reach both devices although the session runs
+with `services.tts = fake`: the robot's `Nao.speak` gets a holding phrase as segment 0
+of the turn's answer and feedback as a `say` line; the browser test's Realtime device
+gets both as `response.output_text.delta` (a holding phrase with `zuruf.kind =
+holding_phrase`), which its page speaks (`test_spoken_announcements.py`). HTML comments
 are stripped; empty texts are left out. Both devices get identical content and
 differ only in the assistant's name. Volume, speech speed, TTS language, posture,
 microphone and the pronunciation rules (`compose.pronunciation`) stay with Fair and
@@ -186,7 +218,10 @@ conversation). Scenarios do not carry them.
   it chooses another `services.llm.provider` than `openai`, the curated model,
   temperature and token limit are left out. With the robot screen's **Modell im
   Gespräch** off, its `services.llm` is ignored, so that switch still turns answers off.
-  The curated screens name each field the overlay overrides.
+  The curated screens name each field the overlay overrides, the fields of
+  vschroeter/Zuruf#632 included (reasoning effort, answer limits, follow-up, holding
+  phrases, feedback switches and texts, command phrases); voice commands never
+  overlap, as `session.commands` stays excluded.
 - **Allowed** (`advanced.py`, enforced by the server): `answer`, `phrases`, `session`
   except `activation`, `commands`, `recordings_directory` and `trace_directory`,
   `services.stt`, `services.llm`. Everything else (`services.tts`, `audio`, `plugins`,
@@ -218,9 +253,13 @@ Scenarios (`/api/scenarios`) are the only stored combinations. Presets, setups,
 database that still has their tables or keys starts and keeps them untouched, and
 nothing reads them (vschroeter/Zuruf#500).
 
+A scenario stored before a language setting existed loads with its default
+(`scenarios.public_scenario`).
+
 Sources: `runtime.py`, `compose.py`, `advanced.py`, `scenarios.py`; tests in
 `test_mvp_validation.py`, `test_applied_content.py`, `test_operator_ux.py`,
-`test_advanced_settings.py`.
+`test_advanced_settings.py`, `test_latency_announcements.py`,
+`test_spoken_announcements.py`.
 
 ## Connection, conversation, and transcript
 

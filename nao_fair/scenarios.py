@@ -44,5 +44,11 @@ def replace_content_id(document: dict, item_id: str, replacement_id: str) -> dic
 
 
 def public_scenario(row: dict[str, Any]) -> dict[str, Any]:
+    """A stored scenario; a language setting added later takes its default (#632)."""
     document = row["document"]
-    return {"id": row["id"], "name": row["name"], "description": row["description"], **document}
+    defaults = {
+        name: field.get_default(call_default_factory=True)
+        for name, field in LlmDraft.model_fields.items()
+        if not field.is_required() and name not in document
+    }
+    return {"id": row["id"], "name": row["name"], "description": row["description"], **defaults, **document}

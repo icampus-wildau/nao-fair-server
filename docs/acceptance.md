@@ -44,6 +44,7 @@ Tests written for F3 are in `tests/test_regression_acceptance.py` (`S*`) and
 | No stale line | S `test_events_of_a_replaced_session_are_dropped`; F `conversation.test.ts` "late old events ...", "clear during generation ..." |
 | No leaked track | E `browser-test.spec.ts` (`allEnded` after stop, drop, navigation, repeated starts); F `browser-test.test.ts` "stop tells the server and ends tracks ..." |
 | No resurrected test | S `test_stop_twice_and_a_stale_close_leave_the_next_test_alone`; **S* `test_repeated_webrtc_...` (an old secret opens nothing)** |
+| Latency and announcement settings | S `test_latency_announcements.py` (each field in the composed project, defaults for an old database and scenario, advanced precedence), `test_spoken_announcements.py` (holding phrase and feedback reach the robot's and the browser test's own speech); F `announcements.test.ts`; E `latency-announcements.spec.ts` |
 | Advanced Zuruf settings | S `test_advanced_settings.py` (allowlist, keys, composition and provider switch, check and Apply refusal, schema view, the open session); F `advanced.test.ts`; E `advanced-settings.spec.ts` |
 | The test driver cannot stand in for live services | **S* `test_only_a_test_entry_point_can_bring_the_driver_and_fake_services`**, **S* `test_the_production_app_runs_the_real_services_and_refuses_without_keys`** |
 
