@@ -16,10 +16,10 @@ def configure_logging() -> LogSetup:
 
     Zuruf's ``LogSetup`` puts one terminal handler with ``LogFilter`` on the root logger
     (every key the session loaded becomes ``***``, records carry their turn) and switches
-    Pipecat's loguru output off; ``ZURUF_LOG`` raises levels for a diagnosis. Fair logs a
-    per-turn timing summary (``conversation.turn_timings``) without visitor content;
-    Zuruf's own info and debug records may carry transcripts and stay off. Zuruf's engine
-    still writes some debug lines through loguru until vschroeter/Zuruf#518.
+    the loguru output of Pipecat and of Zuruf's pipeline off (vschroeter/Zuruf#518);
+    ``ZURUF_LOG`` raises levels for a diagnosis. Fair logs a per-turn timing summary
+    (``conversation.turn_timings``) without visitor content; Zuruf's own info and debug
+    records may carry transcripts and stay off.
     """
     logs = LogSetup()
     logs.install()
