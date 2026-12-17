@@ -687,7 +687,7 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.32" },
     { name = "websockets", specifier = ">=13" },
     { name = "websockets", marker = "extra == 'robot'", specifier = ">=13" },
-    { name = "zuruf", extras = ["webrtc"], git = "https://github.com/vschroeter/Zuruf?rev=9172040ea8c8cd01b09e5c3de91e540825c3e122" },
+    { name = "zuruf", extras = ["webrtc"], git = "https://github.com/vschroeter/Zuruf?rev=70f6d4b26b8b535bd512fcc0d858d38b00ad274f" },
 ]
 provides-extras = ["robot", "dev"]
 
@@ -1450,7 +1450,7 @@ wheels = [
 [[package]]
 name = "zuruf"
 version = "0.1.0"
-source = { git = "https://github.com/vschroeter/Zuruf?rev=9172040ea8c8cd01b09e5c3de91e540825c3e122#9172040ea8c8cd01b09e5c3de91e540825c3e122" }
+source = { git = "https://github.com/vschroeter/Zuruf?rev=70f6d4b26b8b535bd512fcc0d858d38b00ad274f#70f6d4b26b8b535bd512fcc0d858d38b00ad274f" }
 dependencies = [
     { name = "aiohttp" },
     { name = "hassil" },
