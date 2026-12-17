@@ -13,8 +13,16 @@ from collections.abc import Callable
 from typing import Any
 
 from pydantic import ValidationError
-from zuruf import ERROR_MESSAGES, Credentials, SessionEvent, ZurufProject, ZurufSession
+from zuruf import (
+    ERROR_MESSAGES,
+    ContextError,
+    Credentials,
+    SessionEvent,
+    ZurufProject,
+    ZurufSession,
+)
 
+from nao_fair import advanced
 from nao_fair.catalog import SENSOR_IDS
 from nao_fair.compose import compose_project, project_credentials
 from nao_fair.conversation import (
@@ -29,6 +37,7 @@ from nao_fair.events import EventHub
 from nao_fair.models import (
     Applied,
     Connection,
+    AdvancedDraft,
     InteractionsDraft,
     LlmDraft,
     RobotDraft,
@@ -639,6 +648,11 @@ class Runtime:
             raise ApiError(422, _validation_message(exc)) from exc
         except ValueError as exc:
             raise ApiError(422, str(exc)) from exc
+        if screen == "advanced":
+            # Apply refuses what the check calls an error (vschroeter/Zuruf#624).
+            report = await asyncio.to_thread(self.check_advanced, candidate.zuruf_settings, candidate)
+            if problems := advanced.errors(report["findings"]):
+                raise ApiError(422, "Die erweiterten Einstellungen enthalten Fehler: " + " ".join(problems))
         async with self._apply_lock:
             with self.lock:
                 # The revision is checked before anything changes (vschroeter/Zuruf#487).
@@ -782,6 +796,8 @@ class Runtime:
             data["dialogs"] = [item.model_dump(mode="json") for item in parsed.dialogs]
             data["active_dialog_id"] = parsed.active_dialog_id
             data["autostart_enabled"] = parsed.autostart_enabled
+        elif screen == "advanced":
+            data["zuruf_settings"] = AdvancedDraft.model_validate(draft).zuruf_settings
         else:
             raise ValueError("unknown screen")
         return Applied.model_validate(data)
@@ -1228,6 +1244,52 @@ class Runtime:
     def credentials(self) -> Credentials:
         """The session's cloud keys; operator secrets win over the environment."""
         return project_credentials(self.secrets)
+
+    # Advanced Zuruf settings (vschroeter/Zuruf#624, ``advanced.py``).
+
+    def check_advanced(self, settings: dict, applied: Applied | None = None) -> dict:
+        """Findings for ``settings`` over ``applied`` (default: the applied state), and the
+        allowed part of the project they compose, or ``None`` when it does not compose."""
+        with self.lock:
+            applied = applied or self.applied
+            content = dict(self.applied_content)
+
+        def compose(values: dict) -> ZurufProject:
+            return compose_project(applied, content, advanced=values)
+
+        findings, project = advanced.check(settings, compose, self.credentials())
+        return {
+            "findings": findings,
+            "ok": not advanced.errors(findings),
+            "effective": None if project is None else advanced.allowed_values(project),
+        }
+
+    def advanced_view(self) -> dict:
+        """The form's input: the allowed schema, the stored settings, base and effective values.
+
+        ``base`` is the project without the advanced settings (the curated screens),
+        ``effective`` the one the conversation uses.
+        """
+        with self.lock:
+            applied, content = self.applied, dict(self.applied_content)
+        base = compose_project(applied, content, advanced={})
+        try:
+            effective = advanced.allowed_values(compose_project(applied, content))
+        except (ContextError, ValueError):
+            # Stored settings a newer Zuruf no longer takes: the page shows the check.
+            effective = None
+        return {
+            "revision": applied.revision,
+            "settings": applied.zuruf_settings,
+            "schema": advanced.allowed_schema(base.languages),
+            "base": advanced.allowed_values(base),
+            "effective": effective,
+            "allowed": {
+                "tables": list(advanced.ALLOWED_TOP),
+                "services": list(advanced.ALLOWED_SERVICES),
+                "session_excluded": list(advanced.SESSION_EXCLUDED),
+            },
+        }
 
 
 class _Aborted(Exception):

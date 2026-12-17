@@ -12,7 +12,9 @@ For domain changes, read [GLOSSARY.md](GLOSSARY.md) and the affected section of
   publication, and action dispatch. `store.py` owns SQLite persistence (no
   migrations: never rewrite an existing database); `compose.py` composes the
   conversation's Zuruf project from the packaged `zuruf.toml`, the applied snapshot
-  and the secrets.
+  and the secrets. `advanced.py` owns the allowlist, schema and check of the advanced
+  Zuruf settings (System → Erweitert); keep its allowlist and
+  [behavior](docs/behavior.md#advanced-zuruf-settings) in step.
 - `conversation.py` wraps the robot's one embedded Zuruf session; `runtime.py` opens
   and closes it and turns its events into the conversation state and lines.
   `operator_gateway.py` mounts Zuruf's control/watch gateway on that session

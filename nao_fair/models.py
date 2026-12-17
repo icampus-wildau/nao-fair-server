@@ -12,6 +12,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    JsonValue,
     field_validator,
     model_validator,
 )
@@ -92,7 +93,9 @@ ConnectionState = Literal["disconnected", "connecting", "connected"]
 ConversationState = Literal["idle", "listening", "thinking", "speaking"]
 SpeakerName = Literal["visitor", "nao"]
 ContentKind = Literal["system_prompt", "knowledge", "local_context", "personality"]
-ScreenName = Literal["robot", "llm", "interactions"]
+ScreenName = Literal["robot", "llm", "interactions", "advanced"]
+ZurufSettings = dict[str, JsonValue]
+"""Advanced Zuruf settings: a mapping in the shape of Zuruf's ``ProjectOverlay`` (``advanced.py``)."""
 
 
 class ApiModel(BaseModel):
@@ -304,6 +307,7 @@ class Applied(ApiModel):
     dialogs: list[Dialog] = Field(default_factory=list)
     active_dialog_id: str | None = None
     autostart_enabled: bool = True
+    zuruf_settings: ZurufSettings = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def check_ranges(self) -> Applied:
@@ -382,6 +386,10 @@ class InteractionsDraft(ApiModel):
     def dialogs_belong(self) -> InteractionsDraft:
         check_dialogs(self.dialogs, self.active_dialog_id)
         return self
+
+
+class AdvancedDraft(ApiModel):
+    zuruf_settings: ZurufSettings
 
 
 class ApplyRequest(ApiModel):
