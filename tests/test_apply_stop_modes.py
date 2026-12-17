@@ -502,7 +502,7 @@ def test_a_failed_turn_speaks_the_default_failure_phrase_once(tmp_path, monkeypa
                 await until(lambda: robot.runtime.conversation_state == "listening")
                 await until(lambda: robot.runtime.conversation_state == "idle", timeout=5)
             await asyncio.sleep(0.3)
-            assert robot.nao.said == ["Das hat leider zu lange gedauert."]  # cooldown: once
+            assert robot.nao.said == ["Ich habe leider nichts gehört."]  # no_speech (#631); cooldown: once
 
     run(scenario)
 

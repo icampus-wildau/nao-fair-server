@@ -188,6 +188,8 @@ def test_fresh_store_applied_validates_and_round_trips(client):
     applied = _applied(client)
     assert Applied.model_validate(applied).model_dump(mode="json") == applied
     for name, spec in catalog.TIMING_RANGES.items():
+        if applied[name] is None:  # an optional setting: Zuruf's default (#632)
+            continue
         assert spec["min"] <= applied[name] <= spec["max"], name
     assert applied["region"] in catalog.GLADIA_REGIONS
     assert isinstance(applied["max_utterance_seconds"], int)

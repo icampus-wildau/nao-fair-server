@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from zuruf import ZurufProject
 
 from nao_fair.catalog import capabilities
+from nao_fair.compose import zuruf_defaults
 from nao_fair.conversation import SessionOpener
 from nao_fair.operator_gateway import CONTROL_PATH, WATCH_PATH, OperatorGateway, is_loopback
 from nao_fair.runtime import ApiError, Runtime, _validation_message
@@ -237,6 +238,12 @@ def get_applied_content(request: Request) -> dict:
 async def apply_config(request: Request) -> dict:
     body = await _body(request, ApplyRequest)
     return await _runtime(request).apply(body.screen, body.draft, body.expected_revision)
+
+
+@router.get("/config/zuruf-defaults")
+async def get_zuruf_defaults() -> dict:
+    """Zuruf's values for the empty curated fields (vschroeter/Zuruf#632)."""
+    return await asyncio.to_thread(zuruf_defaults)
 
 
 @router.get("/config/advanced")

@@ -16,6 +16,7 @@ from typing import Any
 from zuruf import Credentials, ProjectOverlay, ZurufProject
 
 from nao_fair.advanced import overlay as advanced_overlay
+from nao_fair.catalog import FEEDBACK_CLASSES, PHRASE_KEYS
 from nao_fair.models import Applied
 from nao_fair.secrets import ENV_NAMES, SecretStore
 
@@ -158,11 +159,78 @@ def applied_overlay(
             "history_reset_seconds": applied.history_reset_seconds,
             "response_timeout_seconds": applied.response_timeout_seconds,
             "delivery_seconds_per_character": delivery_seconds_per_character(applied),
+            **_announcements(applied),
         },
+        "answer": _answer(applied),
     }
+    if applied.phrases:
+        settings["phrases"] = {PHRASE_LANGUAGE: dict(applied.phrases)}
     if prompt:
         settings["prompt"] = prompt
     return ProjectOverlay(label="NAO Fair applied scenario", **settings)
+
+
+PHRASE_LANGUAGE = "de"
+"""The robot screen edits the German phrases (vschroeter/Zuruf#632)."""
+
+
+def _announcements(applied: Applied) -> dict[str, Any]:
+    """``[session]`` follow-up, holding phrases, spoken feedback and voice commands.
+
+    Holding phrases follow the delay alone: Fair configures no intent classes. Nothing
+    is prewarmed: the robot and the browser speak themselves (``services.tts = fake``).
+    ``stop`` is always on; ``stop_clears_history`` stays from the base file.
+    """
+    session: dict[str, Any] = {
+        "follow_up": applied.follow_up,
+        "commands": {"enabled": ["stop", *applied.voice_commands]},
+    }
+    if applied.holding_phrases_enabled:
+        holding: dict[str, Any] = {"mode": "delay", "prewarm": False}
+        if applied.holding_late_seconds is not None:
+            holding["late_seconds"] = applied.holding_late_seconds
+        session["holding_phrases"] = holding
+    feedback: dict[str, Any] = dict(applied.feedback)
+    if applied.feedback_cooldown_seconds is not None:
+        feedback["cooldown_seconds"] = applied.feedback_cooldown_seconds
+    if feedback:
+        session["feedback"] = feedback
+    return session
+
+
+def _answer(applied: Applied) -> dict[str, Any]:
+    answer: dict[str, Any] = {"prompt_warmup": "on_activation" if applied.prompt_warmup else "off"}
+    if applied.history_turns is not None:
+        answer["history_turns"] = applied.history_turns
+    if applied.answer_timeout_seconds is not None:
+        answer["timeout_seconds"] = applied.answer_timeout_seconds
+    return answer
+
+
+def zuruf_defaults() -> dict[str, Any]:
+    """Zuruf's values for the optional curated fields, shown where a field is empty.
+
+    From the packaged base project: Zuruf's defaults and its built-in German phrases.
+    """
+    project = base_project().with_overlay(
+        ProjectOverlay(label="defaults", session={"holding_phrases": {"mode": "delay"}})
+    )
+    data = project.data(defaults=True)
+    answer, session = data["answer"], data["session"]
+    feedback = session["feedback"]
+    phrases = project.phrases_for(PHRASE_LANGUAGE)
+    return {
+        "history_turns": answer["history_turns"],
+        "answer_timeout_seconds": answer["timeout_seconds"],
+        "holding_late_seconds": session["holding_phrases"]["late_seconds"],
+        "feedback_cooldown_seconds": feedback["cooldown_seconds"],
+        "feedback": {name: feedback[name] for name in FEEDBACK_CLASSES},
+        "phrases": {
+            key: list(value) if isinstance(value, (list, tuple)) else value
+            for key in PHRASE_KEYS
+            if (value := getattr(phrases, key)) is not None
+        },
+    }
 
 
 CHARACTER_SECONDS = 0.1
@@ -213,6 +281,8 @@ def _llm(applied: Applied) -> dict[str, Any]:
         llm["max_tokens"] = applied.max_tokens
     if applied.temperature is not None:
         llm["temperature"] = applied.temperature
+    if applied.reasoning_effort is not None:
+        llm["reasoning_effort"] = applied.reasoning_effort
     return llm
 
 

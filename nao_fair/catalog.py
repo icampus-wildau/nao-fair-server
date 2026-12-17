@@ -46,7 +46,38 @@ TIMING_RANGES: dict[str, dict[str, float | bool]] = {
     "follow_up_delay_seconds": {"min": 0.0, "max": 2.0, "step": 0.1},
     "endpointing_seconds": {"min": 0.01, "max": 10.0, "step": 0.01},
     "max_utterance_seconds": {"min": 5, "max": 60, "step": 1, "integer": True},
+    # Optional settings (empty: Zuruf's default), vschroeter/Zuruf#632. Zuruf accepts
+    # `[session.holding_phrases] late_seconds` >0..10, `[session.feedback]
+    # cooldown_seconds` 0..3600, `[answer] timeout_seconds` >0 and `history_turns` >=0.
+    "holding_late_seconds": {"min": 0.1, "max": 10.0, "step": 0.1},
+    "feedback_cooldown_seconds": {"min": 0.0, "max": 3600.0, "step": 1},
+    "answer_timeout_seconds": {"min": 1.0, "max": 300.0, "step": 1},
+    "history_turns": {"min": 0, "max": 1000, "step": 1, "integer": True},
 }
+
+REASONING_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high")
+"""Zuruf's `[services.llm] reasoning_effort` values; unset uses the model's default."""
+
+FEEDBACK_CLASSES: tuple[str, ...] = (
+    "listen_failed",
+    "not_understood",
+    "timeout",
+    "no_speech",
+    "service_unavailable",
+    "connection_lost",
+)
+"""Zuruf's `[session.feedback]` error classes; each has a switch and a phrase of the
+same name in `[phrases.<lang>]`. A new class is one more entry here (and in the
+frontend's table)."""
+
+VOICE_COMMANDS: tuple[str, ...] = ("repeat", "start_over")
+"""Zuruf's voice commands an operator may add; `stop` is always on (the robot's stop)."""
+
+LIST_PHRASES: tuple[str, ...] = ("holding_phrases", "stop", "repeat", "start_over")
+"""German phrases that are lists: holding phrases and the voice commands' phrases."""
+
+PHRASE_KEYS: tuple[str, ...] = (*LIST_PHRASES, *FEEDBACK_CLASSES)
+"""The `[phrases.de]` keys the robot screen edits; unset keeps Zuruf's built-in phrase."""
 
 # NAO's ALTextToSpeech accepts the "speed" parameter from 50 to 400 percent; the robot,
 # Apply, the audio slider and the browser test (rate 0.5..4) all use this one range.
@@ -72,4 +103,7 @@ def capabilities() -> dict:
         "speech_speed_range": SPEECH_SPEED_RANGE,
         "gladia_regions": list(GLADIA_REGIONS),
         "language_pattern": LANGUAGE_PATTERN,
+        "reasoning_efforts": list(REASONING_EFFORTS),
+        "feedback_classes": list(FEEDBACK_CLASSES),
+        "voice_commands": list(VOICE_COMMANDS),
     }

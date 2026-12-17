@@ -37,4 +37,4 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.uv.sources]
-zuruf = { git = "https://github.com/vschroeter/Zuruf", rev = "70f6d4b26b8b535bd512fcc0d858d38b00ad274f" }
+zuruf = { git = "https://github.com/vschroeter/Zuruf", rev = "1c440d7a9d4fe546773570233925def18ab82316" }
