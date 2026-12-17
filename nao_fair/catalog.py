@@ -62,6 +62,7 @@ FEEDBACK_CLASSES: tuple[str, ...] = (
     "listen_failed",
     "not_understood",
     "timeout",
+    "no_speech",
     "service_unavailable",
     "connection_lost",
 )

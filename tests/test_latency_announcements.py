@@ -170,7 +170,7 @@ def test_feedback_switches_cooldown_and_texts(client):
 
 
 def test_an_unknown_feedback_class_or_phrase_is_refused(client):
-    assert _apply(client, "robot", feedback={"no_speech": False}).status_code == 422
+    assert _apply(client, "robot", feedback={"no_such_class": False}).status_code == 422
     assert _apply(client, "robot", phrases={"echo": "x"}).status_code == 422
     assert _apply(client, "robot", phrases={"timeout": ["x"]}).status_code == 422
 

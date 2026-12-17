@@ -187,8 +187,8 @@ The base fixes manual activation, Smart Turn, `barge_in = false`, no wakeword, t
 stop command with `stop_clears_history` and one clock provider (`[providers.clock]`,
 Europe/Berlin). The defaults of the fields of vschroeter/Zuruf#632 keep the behaviour
 from before: follow-up on, no holding phrases, only `stop`, Zuruf's spoken feedback
-and phrases. The `timeout` feedback also covers "nobody spoke after the activation"
-(`no_speech`) until Zuruf has a class of its own (vschroeter/Zuruf#631); a new class is
+and phrases. "Nobody spoke after the activation" has its own feedback class `no_speech`
+(vschroeter/Zuruf#631), separate from `timeout`; a new class is
 one entry in `catalog.FEEDBACK_CLASSES` and the frontend's table.
 
 Holding phrases and spoken feedback reach both devices although the session runs

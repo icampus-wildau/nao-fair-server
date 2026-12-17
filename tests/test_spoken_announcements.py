@@ -73,15 +73,15 @@ def test_the_curated_holding_phrase_and_timeout_text_reach_the_robot(
                 holding_late_seconds=0.2,
                 phrases={
                     "holding_phrases": ["Moment, ich überlege."],
-                    "timeout": "Ich habe nichts gehört.",
+                    "no_speech": "Ich habe dich nicht gehört.",
                 },
             )
             await runtime.apply("robot", draft, runtime.applied.revision)
             await until(lambda: runtime._conversation is not None)
-            # Nobody speaks after the activation: the timeout text (no_speech, #631).
+            # Nobody speaks after the activation: its own no_speech text (vschroeter/Zuruf#631).
             await runtime.start_conversation()
             await until(
-                lambda: robot.nao.said == ["Ich habe nichts gehört."], timeout=5
+                lambda: robot.nao.said == ["Ich habe dich nicht gehört."], timeout=5
             )
             await until(lambda: runtime.conversation_state == "idle")
             backend.hold = asyncio.Event()
@@ -151,7 +151,7 @@ def test_spoken_feedback_reaches_the_browser_tests_own_speech(tmp_path):
             await until_event("session.updated")
             channel.send(json.dumps({"type": f"{EXTENSION_EVENT}input.activate"}))
             delta = await until_event("response.output_text.delta")
-            assert delta["delta"] == "Das hat leider zu lange gedauert."
+            assert delta["delta"] == "Ich habe leider nichts gehört."
         finally:
             await peer.close()
             await runtime.shutdown()
